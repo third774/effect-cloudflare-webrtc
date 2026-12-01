@@ -55,10 +55,14 @@ export const initialMediaStatus: MediaStatus = {
   handRaised: false
 }
 
+// A participant stays in the room while its socket is gone for a short time,
+// for example during a deploy or a network change. `connected` is false
+// until its tab reconnects or the room removes it.
 export const Participant = Schema.Struct({
   id: Schema.String,
   name: DisplayName,
   joinedAt: Schema.Number,
+  connected: Schema.Boolean,
   tracks: PublishedTracks,
   status: MediaStatus
 })
@@ -85,6 +89,7 @@ export const ClientMessageJson = Schema.fromJsonString(ClientMessage)
 export const ServerMessage = Schema.TaggedUnion({
   Welcomed: {
     selfId: Schema.String,
+    resumeToken: Schema.String,
     participants: Schema.Array(Participant),
     chat: Schema.Array(ChatMessage)
   },
@@ -100,7 +105,40 @@ export const RoomSummary = Schema.Struct({
 })
 export type RoomSummary = typeof RoomSummary.Type
 
-// The text a client sends to keep its socket alive. The room answers it
-// without waking from hibernation.
+// A tab sends its WebSocket subprotocols in the Sec-WebSocket-Protocol
+// header. A tab that reconnects also sends its participant id and resume
+// token there, so they do not show in request URLs and logs.
+export const socketProtocol = "effect-calls"
+
+export interface Resume {
+  readonly participantId: string
+  readonly token: string
+}
+
+const resumePrefix = "resume."
+
+export const resumeProtocol = (resume: Resume) => `${resumePrefix}${resume.participantId}.${resume.token}`
+
+export const parseResumeProtocol = (header: string | null): Resume | null => {
+  const value = header?.split(",").map((part) => part.trim()).find((part) => part.startsWith(resumePrefix))
+  const [participantId, token, ...rest] = value?.slice(resumePrefix.length).split(".") ?? []
+  return participantId && token && rest.length === 0 ? { participantId, token } : null
+}
+
+// The text a client sends to show that it is still there. The room answers
+// it without waking from hibernation, and records when it last answered.
 export const heartbeatRequest = "ping"
 export const heartbeatResponse = "pong"
+export const heartbeatIntervalMillis = 10_000
+
+// Close codes. A tab that leaves, or whose page closes, closes with 1000, and
+// the room removes the participant at once. Any other close keeps the
+// participant for a reconnect. That includes 1001, which a proxy or a server
+// that restarts can also send.
+export const closeCodes = {
+  left: 1000,
+  abnormal: 1006,
+  replaced: 4000,
+  removed: 4001,
+  heartbeatTimedOut: 4002
+} as const

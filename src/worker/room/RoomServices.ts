@@ -1,85 +1,97 @@
-import {
-  ChatMessage,
-  Participant,
-  type ServerMessage,
-  ServerMessageJson
-} from "#domain/Protocol"
+import { ChatMessage, type ServerMessage, ServerMessageJson } from "#domain/Protocol"
 import { Context, Effect, Layer, Option, Schema } from "effect"
+import { chatHistoryLimit, Member, type RoomModel } from "./RoomModel.ts"
 
 // The Durable Object's own state, so that the room's programs can reach its
 // storage and sockets as a service.
-export class RoomState extends Context.Service<RoomState, DurableObjectState>()(
-  "room/RoomState"
+export class RoomContext extends Context.Service<RoomContext, DurableObjectState>()(
+  "room/RoomContext"
 ) {}
 
-const encodeParticipant = Schema.encodeSync(Participant)
-const decodeParticipant = Schema.decodeUnknownOption(Participant)
+// A socket points to its participant. The participant itself lives in the
+// room's model, so it outlasts the socket.
+export const SocketAttachment = Schema.Struct({
+  participantId: Schema.String,
+  connectedAt: Schema.Number
+})
+export type SocketAttachment = typeof SocketAttachment.Type
+
+const encodeAttachment = Schema.encodeSync(SocketAttachment)
+const decodeAttachment = Schema.decodeUnknownOption(SocketAttachment)
 const encodeServerMessage = Schema.encodeSync(ServerMessageJson)
 
-// Each participant is one hibernatable WebSocket. The participant's state is
-// the socket's attachment, so it survives hibernation without storage writes
-// and goes away with the socket.
-export class Connections extends Context.Service<Connections, {
-  readonly accept: (socket: WebSocket, participant: Participant) => Effect.Effect<void>
-  readonly participant: (socket: WebSocket) => Effect.Effect<Option.Option<Participant>>
-  readonly update: (
-    socket: WebSocket,
-    f: (participant: Participant) => Participant
-  ) => Effect.Effect<Option.Option<Participant>>
-  readonly participants: (options?: { readonly except?: WebSocket }) => Effect.Effect<ReadonlyArray<Participant>>
+export interface OpenSocket {
+  readonly socket: WebSocket
+  readonly attachment: SocketAttachment
+}
+
+// The room's hibernatable WebSockets.
+export class Sockets extends Context.Service<Sockets, {
+  readonly accept: (socket: WebSocket, attachment: SocketAttachment) => Effect.Effect<void>
+  readonly attachment: (socket: WebSocket) => Effect.Effect<Option.Option<SocketAttachment>>
+  readonly open: Effect.Effect<ReadonlyArray<OpenSocket>>
+  // When the room last heard from each participant with an open socket: the
+  // newest of its connect time and its last heartbeat.
+  readonly seen: Effect.Effect<Record<string, number>>
   readonly send: (socket: WebSocket, message: ServerMessage) => Effect.Effect<void>
-  readonly broadcast: (message: ServerMessage, options?: { readonly except?: WebSocket }) => Effect.Effect<void>
-}>()("room/Connections") {
+  readonly close: (socket: WebSocket, code: number, reason: string) => Effect.Effect<void>
+}>()("room/Sockets") {
   static readonly layer = Layer.effect(
-    Connections,
+    Sockets,
     Effect.gen(function*() {
-      const state = yield* RoomState
+      const state = yield* RoomContext
 
-      const read = (socket: WebSocket) => decodeParticipant(socket.deserializeAttachment())
-
-      const open = (except: WebSocket | undefined) =>
-        state.getWebSockets().filter((socket) =>
-          socket !== except && socket.readyState === WebSocket.OPEN
+      const open = Effect.sync(() =>
+        state.getWebSockets().flatMap((socket): ReadonlyArray<OpenSocket> =>
+          socket.readyState !== WebSocket.OPEN ? [] : Option.match(decodeAttachment(socket.deserializeAttachment()), {
+            onNone: () => [],
+            onSome: (attachment) => [{ socket, attachment }]
+          })
         )
+      )
 
-      const sendRaw = (socket: WebSocket, text: string) =>
-        Effect.try({
-          try: () => socket.send(text),
-          catch: (cause) => cause
-        }).pipe(
-          Effect.catch((cause) => Effect.logWarning("Could not send to a socket", cause))
-        )
-
-      return Connections.of({
-        accept: (socket, participant) =>
+      return Sockets.of({
+        accept: (socket, attachment) =>
           Effect.sync(() => {
             state.acceptWebSocket(socket)
-            socket.serializeAttachment(encodeParticipant(participant))
+            socket.serializeAttachment(encodeAttachment(attachment))
           }),
-        participant: (socket) => Effect.sync(() => read(socket)),
-        update: (socket, f) =>
-          Effect.sync(() =>
-            Option.map(read(socket), (participant) => {
-              const next = f(participant)
-              socket.serializeAttachment(encodeParticipant(next))
-              return next
-            })
+        attachment: (socket) => Effect.sync(() => decodeAttachment(socket.deserializeAttachment())),
+        open,
+        seen: Effect.map(open, (sockets) => {
+          const seen: Record<string, number> = {}
+          for (const { attachment, socket } of sockets) {
+            const heartbeatAt = state.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? 0
+            const at = Math.max(attachment.connectedAt, heartbeatAt, seen[attachment.participantId] ?? 0)
+            seen[attachment.participantId] = at
+          }
+          return seen
+        }),
+        send: (socket, message) =>
+          Effect.try({
+            try: () => socket.send(encodeServerMessage(message)),
+            catch: (cause) => cause
+          }).pipe(
+            Effect.catch((cause) => Effect.logWarning("Could not send to a socket", cause))
           ),
-        participants: (options) =>
-          Effect.sync(() =>
-            open(options?.except).flatMap((socket) => Option.toArray(read(socket)))
-              .sort((a, b) => a.joinedAt - b.joinedAt)
-          ),
-        send: (socket, message) => sendRaw(socket, encodeServerMessage(message)),
-        broadcast: (message, options) =>
-          Effect.suspend(() => {
-            const text = encodeServerMessage(message)
-            return Effect.forEach(open(options?.except), (socket) => sendRaw(socket, text), { discard: true })
+        close: (socket, code, reason) =>
+          Effect.sync(() => {
+            try {
+              socket.close(code, reason)
+            } catch {
+              // The socket is already closed.
+            }
           })
       })
     })
   )
 }
+
+const MemberJson = Schema.fromJsonString(Member)
+const encodeMember = Schema.encodeSync(MemberJson)
+const decodeMember = Schema.decodeUnknownOption(MemberJson)
+const MemberRow = Schema.Struct({ id: Schema.String, member: Schema.String })
+const decodeMemberRow = Schema.decodeUnknownOption(MemberRow)
 
 const ChatRow = Schema.Struct({
   id: Schema.String,
@@ -88,24 +100,28 @@ const ChatRow = Schema.Struct({
   text: Schema.String,
   sent_at: Schema.Number
 })
-const decodeChatRows = Schema.decodeUnknownSync(Schema.Array(ChatRow))
-const decodeChatMessage = Schema.decodeUnknownSync(ChatMessage)
+const decodeChatRow = Schema.decodeUnknownOption(ChatRow)
+const decodeChatMessage = Schema.decodeUnknownOption(ChatMessage)
 
-const historyLimit = 200
-
-// The room's chat history, kept in the Durable Object's SQLite storage so
-// that it outlives the sockets and the object's restarts.
-export class ChatLog extends Context.Service<ChatLog, {
-  readonly append: (message: ChatMessage) => Effect.Effect<void>
-  readonly recent: Effect.Effect<ReadonlyArray<ChatMessage>>
-}>()("room/ChatLog") {
+// Writes the room's model to the Durable Object's SQLite storage. A save
+// writes only the rows that changed between two models.
+export class RoomStorage extends Context.Service<RoomStorage, {
+  readonly load: Effect.Effect<RoomModel>
+  readonly save: (previous: RoomModel, next: RoomModel) => Effect.Effect<void>
+}>()("room/RoomStorage") {
   static readonly layer = Layer.effect(
-    ChatLog,
+    RoomStorage,
     Effect.gen(function*() {
-      const { storage } = yield* RoomState
+      const { storage } = yield* RoomContext
       const sql = storage.sql
 
-      yield* Effect.sync(() =>
+      yield* Effect.sync(() => {
+        sql.exec(`
+          CREATE TABLE IF NOT EXISTS members (
+            id TEXT PRIMARY KEY,
+            member TEXT NOT NULL
+          )
+        `)
         sql.exec(`
           CREATE TABLE IF NOT EXISTS chat_messages (
             id TEXT PRIMARY KEY,
@@ -115,11 +131,59 @@ export class ChatLog extends Context.Service<ChatLog, {
             sent_at INTEGER NOT NULL
           )
         `)
-      )
+      })
 
-      return ChatLog.of({
-        append: (message) =>
-          Effect.sync(() => {
+      // A row that no longer decodes, for example after a schema change, is
+      // deleted, so that it does not stay in storage unseen.
+      const loadMembers = () => {
+        const members: Record<string, Member> = {}
+        const unreadable: Array<SqlStorageValue> = []
+        for (const row of sql.exec("SELECT id, member FROM members").toArray()) {
+          const member = Option.flatMap(decodeMemberRow(row), ({ member }) => decodeMember(member))
+          if (Option.isSome(member)) members[member.value.participant.id] = member.value
+          else unreadable.push(row["id"] ?? null)
+        }
+        for (const id of unreadable) sql.exec("DELETE FROM members WHERE id = ?", id)
+        return { members, unreadable: unreadable.length }
+      }
+
+      // `rowid` keeps the order of messages with the same `sent_at`.
+      const loadChat = () =>
+        sql.exec("SELECT * FROM chat_messages ORDER BY rowid DESC LIMIT ?", chatHistoryLimit).toArray()
+          .flatMap((raw) =>
+            Option.toArray(Option.flatMap(decodeChatRow(raw), (row) =>
+              decodeChatMessage({
+                id: row.id,
+                authorId: row.author_id,
+                authorName: row.author_name,
+                text: row.text,
+                sentAt: row.sent_at
+              })))
+          )
+          .reverse()
+
+      // A change to `lastSeenAt` alone is not written. See `Member`.
+      const saveMembers = (previous: RoomModel["members"], next: RoomModel["members"]) => {
+        for (const [id, member] of Object.entries(next)) {
+          const before = previous[id]
+          if (before?.participant !== member.participant || before.resumeToken !== member.resumeToken) {
+            sql.exec(
+              "INSERT INTO members (id, member) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET member = excluded.member",
+              id,
+              encodeMember(member)
+            )
+          }
+        }
+        for (const id of Object.keys(previous)) {
+          if (next[id] === undefined) sql.exec("DELETE FROM members WHERE id = ?", id)
+        }
+      }
+
+      const saveChat = (previous: RoomModel["chat"], next: RoomModel["chat"]) => {
+        const previousIds = new Set(previous.map((message) => message.id))
+        const nextIds = new Set(next.map((message) => message.id))
+        for (const message of next) {
+          if (!previousIds.has(message.id)) {
             sql.exec(
               "INSERT INTO chat_messages (id, author_id, author_name, text, sent_at) VALUES (?, ?, ?, ?, ?)",
               message.id,
@@ -128,29 +192,27 @@ export class ChatLog extends Context.Service<ChatLog, {
               message.text,
               message.sentAt
             )
-            sql.exec(
-              "DELETE FROM chat_messages WHERE id NOT IN (SELECT id FROM chat_messages ORDER BY sent_at DESC LIMIT ?)",
-              historyLimit
-            )
-          }),
-        recent: Effect.sync(() =>
-          decodeChatRows(
-            sql.exec("SELECT * FROM chat_messages ORDER BY sent_at DESC LIMIT ?", historyLimit).toArray()
+          }
+        }
+        for (const id of previousIds) {
+          if (!nextIds.has(id)) sql.exec("DELETE FROM chat_messages WHERE id = ?", id)
+        }
+      }
+
+      return RoomStorage.of({
+        load: Effect.gen(function*() {
+          const { members, unreadable } = yield* Effect.sync(loadMembers)
+          if (unreadable > 0) yield* Effect.logWarning("Deleted member rows that could not be read", { unreadable })
+          return { members, chat: yield* Effect.sync(loadChat) }
+        }),
+        save: (previous, next) =>
+          Effect.sync(() =>
+            storage.transactionSync(() => {
+              if (previous.members !== next.members) saveMembers(previous.members, next.members)
+              if (previous.chat !== next.chat) saveChat(previous.chat, next.chat)
+            })
           )
-            .map((row) =>
-              decodeChatMessage({
-                id: row.id,
-                authorId: row.author_id,
-                authorName: row.author_name,
-                text: row.text,
-                sentAt: row.sent_at
-              })
-            )
-            .reverse()
-        )
       })
     })
   )
 }
-
-export const RoomServicesLive = Layer.mergeAll(Connections.layer, ChatLog.layer)

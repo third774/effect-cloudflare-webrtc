@@ -1,119 +1,169 @@
 import {
-  type ChatMessage,
   ClientMessage,
   ClientMessageJson,
+  closeCodes,
   DisplayName,
-  initialMediaStatus,
-  noPublishedTracks,
-  type Participant,
-  ServerMessage
+  parseResumeProtocol,
+  ServerMessage,
+  socketProtocol
 } from "#domain/Protocol"
 import { Clock, Effect, Option, Schema } from "effect"
-import { ChatLog, Connections } from "./RoomServices.ts"
+import { canResume, participants, RoomAction } from "./RoomModel.ts"
+import { Sockets } from "./RoomServices.ts"
+import { RoomStore } from "./RoomStore.ts"
 
 const decodeName = Schema.decodeUnknownEffect(DisplayName)
 const decodeClientMessage = Schema.decodeUnknownEffect(ClientMessageJson)
 
-const broadcastParticipants = (options?: { readonly except?: WebSocket }) =>
-  Effect.gen(function*() {
-    const connections = yield* Connections
-    const participants = yield* connections.participants(options)
-    yield* connections.broadcast(ServerMessage.cases.ChangedParticipants.make({ participants }), options)
-  })
-
-// Upgrades a request to a WebSocket and adds its sender to the room.
-export const join = (request: Request) =>
+// Upgrades a request to a WebSocket. A tab that sends the id and token of a
+// participant that is still in the room takes that participant back. Any
+// other tab joins as a new participant.
+export const connect = (request: Request) =>
   Effect.gen(function*() {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected a WebSocket upgrade", { status: 426 })
     }
-    const rawName = new URL(request.url).searchParams.get("name")?.trim()
-    const name = yield* decodeName(rawName).pipe(Effect.option)
+    const name = yield* decodeName(new URL(request.url).searchParams.get("name")?.trim()).pipe(Effect.option)
     if (Option.isNone(name)) {
       return new Response("A name of 1 to 40 characters is required", { status: 400 })
     }
 
-    const connections = yield* Connections
-    const chatLog = yield* ChatLog
-    const joinedAt = yield* Clock.currentTimeMillis
-    const self: Participant = {
-      id: crypto.randomUUID(),
-      name: name.value,
-      joinedAt,
-      tracks: noPublishedTracks,
-      status: initialMediaStatus
-    }
-
+    const protocolHeader = request.headers.get("Sec-WebSocket-Protocol")
+    const resume = parseResumeProtocol(protocolHeader)
+    const store = yield* RoomStore
+    const sockets = yield* Sockets
     const { 0: client, 1: server } = new WebSocketPair()
-    yield* connections.accept(server, self)
 
-    const participants = yield* connections.participants()
-    const chat = yield* chatLog.recent
-    yield* connections.send(
-      server,
-      ServerMessage.cases.Welcomed.make({ selfId: self.id, participants, chat })
-    )
-    yield* broadcastParticipants({ except: server })
-    yield* Effect.logInfo("Participant joined", { id: self.id })
-
-    return new Response(null, { status: 101, webSocket: client })
-  })
-
-const handle = (socket: WebSocket, message: ClientMessage) =>
-  ClientMessage.match(message, {
-    Announced: ({ status, tracks }) =>
+    const session = yield* store.transaction((room) =>
       Effect.gen(function*() {
-        const connections = yield* Connections
-        const updated = yield* connections.update(socket, (participant) => ({ ...participant, status, tracks }))
-        if (Option.isSome(updated)) yield* broadcastParticipants()
-      }),
-    PostedChat: ({ text }) =>
-      Effect.gen(function*() {
-        const connections = yield* Connections
-        const chatLog = yield* ChatLog
-        const author = yield* connections.participant(socket)
-        if (Option.isNone(author)) return
-        const chatMessage: ChatMessage = {
-          id: crypto.randomUUID(),
-          authorId: author.value.id,
-          authorName: author.value.name,
-          text,
-          sentAt: yield* Clock.currentTimeMillis
+        const at = yield* Clock.currentTimeMillis
+        const model = yield* room.model
+        const session = resume !== null && canResume(model, resume.participantId, resume.token)
+          ? { participantId: resume.participantId, resumeToken: resume.token, resumed: true }
+          : { participantId: crypto.randomUUID(), resumeToken: crypto.randomUUID(), resumed: false }
+
+        if (session.resumed) {
+          for (const { attachment, socket } of yield* sockets.open) {
+            if (attachment.participantId === session.participantId) {
+              yield* sockets.close(socket, closeCodes.replaced, "Replaced by a new connection")
+            }
+          }
+          yield* room.dispatch(RoomAction.cases.Reconnected.make({ participantId: session.participantId, at }))
+        } else {
+          yield* room.dispatch(RoomAction.cases.Joined.make({
+            participantId: session.participantId,
+            name: name.value,
+            resumeToken: session.resumeToken,
+            at
+          }))
         }
-        yield* chatLog.append(chatMessage)
-        yield* connections.broadcast(ServerMessage.cases.PostedChat.make({ message: chatMessage }))
+
+        // The new socket opens after the dispatch, so its first message is
+        // `Welcomed`.
+        yield* sockets.accept(server, { participantId: session.participantId, connectedAt: at })
+        const current = yield* room.model
+        yield* sockets.send(
+          server,
+          ServerMessage.cases.Welcomed.make({
+            selfId: session.participantId,
+            resumeToken: session.resumeToken,
+            participants: participants(current),
+            chat: current.chat
+          })
+        )
+        return session
       })
-  })
-
-// Handles one message from a socket. A message the room can't read is
-// logged and dropped, so one bad client can't take the room down.
-export const receive = (socket: WebSocket, data: string | ArrayBuffer) =>
-  typeof data === "string"
-    ? decodeClientMessage(data).pipe(
-      Effect.flatMap((message) => handle(socket, message)),
-      Effect.catchTag("SchemaError", (error) => Effect.logWarning("Dropped an invalid message", error.message))
     )
-    : Effect.logWarning("Dropped a binary message")
-
-export const leave = (socket: WebSocket) =>
-  Effect.gen(function*() {
-    const connections = yield* Connections
-    const participant = yield* connections.participant(socket)
-    yield* Effect.sync(() => {
-      try {
-        socket.close(1000, "Left the room")
-      } catch {
-        // The socket is already closed.
-      }
+    yield* Effect.logInfo(session.resumed ? "Participant reconnected" : "Participant joined", {
+      id: session.participantId
     })
-    yield* broadcastParticipants({ except: socket })
-    if (Option.isSome(participant)) {
-      yield* Effect.logInfo("Participant left", { id: participant.value.id })
-    }
+
+    const offered = protocolHeader?.split(",").some((part) => part.trim() === socketProtocol) ?? false
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+      ...(offered ? { headers: { "Sec-WebSocket-Protocol": socketProtocol } } : {})
+    })
   })
+
+const toAction = (participantId: string, message: ClientMessage, at: number) =>
+  ClientMessage.match(message, {
+    Announced: ({ status, tracks }) => RoomAction.cases.Announced.make({ participantId, tracks, status, at }),
+    PostedChat: ({ text }) =>
+      RoomAction.cases.PostedChat.make({ participantId, messageId: crypto.randomUUID(), text, at })
+  })
+
+// Turns one message from a socket into an action. A message the room can't
+// read is logged and dropped, so one bad client can't take the room down.
+export const receive = (socket: WebSocket, data: string | ArrayBuffer) =>
+  Effect.gen(function*() {
+    if (typeof data !== "string") return yield* Effect.logWarning("Dropped a binary message")
+    const attachment = yield* Effect.flatMap(Sockets, (sockets) => sockets.attachment(socket))
+    if (Option.isNone(attachment)) return yield* Effect.logWarning("Dropped a message from an unknown socket")
+    const message = yield* decodeClientMessage(data)
+    const at = yield* Clock.currentTimeMillis
+    const store = yield* RoomStore
+    yield* store.dispatch(toAction(attachment.value.participantId, message, at))
+  }).pipe(
+    Effect.catchTag("SchemaError", (error) => Effect.logWarning("Dropped an invalid message", error.message))
+  )
+
+// A closed socket ends the participant only when the tab left on purpose.
+// After any other close, the participant waits for its tab to reconnect, and
+// the presence check removes it if the tab does not come back. A socket that
+// a newer socket of the same participant replaced changes nothing.
+export const disconnect = (socket: WebSocket, code: number) =>
+  Effect.gen(function*() {
+    const sockets = yield* Sockets
+    const store = yield* RoomStore
+    const attachment = yield* sockets.attachment(socket)
+    yield* sockets.close(socket, closeCodes.left, "Left the room")
+    if (Option.isNone(attachment)) return
+    const { participantId } = attachment.value
+    yield* store.transaction((room) =>
+      Effect.gen(function*() {
+        const replaced = (yield* sockets.open).some((entry) =>
+          entry.socket !== socket && entry.attachment.participantId === participantId
+        )
+        if (replaced) return
+        if (code === closeCodes.left) {
+          yield* room.dispatch(RoomAction.cases.Left.make({ participantId }))
+          yield* Effect.logInfo("Participant left", { id: participantId })
+        } else {
+          const at = yield* Clock.currentTimeMillis
+          yield* room.dispatch(RoomAction.cases.Disconnected.make({ participantId, at }))
+          yield* Effect.logInfo("Participant disconnected", { id: participantId, code })
+        }
+      })
+    )
+  })
+
+const presence = (action: typeof RoomAction.cases.CheckedPresence | typeof RoomAction.cases.Started) =>
+  Effect.gen(function*() {
+    const sockets = yield* Sockets
+    const store = yield* RoomStore
+    yield* store.transaction((room) =>
+      Effect.gen(function*() {
+        const seen = yield* sockets.seen
+        const at = yield* Clock.currentTimeMillis
+        yield* room.dispatch(action.make({ at, seen }))
+      })
+    )
+  })
+
+// Matches the stored model to the sockets that are still open, before the
+// object takes any other event.
+export const start = presence(RoomAction.cases.Started)
+
+// Tells the model which participants have an open socket and when the room
+// last heard from them. The model removes the ones that timed out.
+export const alarm = Effect.gen(function*() {
+  const store = yield* RoomStore
+  yield* store.alarmFired
+  yield* presence(RoomAction.cases.CheckedPresence)
+})
 
 export const summary = Effect.gen(function*() {
-  const connections = yield* Connections
-  const participants = yield* connections.participants()
-  return participants.map(({ id, name }) => ({ id, name }))
+  const store = yield* RoomStore
+  return participants(yield* store.model).map(({ id, name }) => ({ id, name }))
 })

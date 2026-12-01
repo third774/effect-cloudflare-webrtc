@@ -495,6 +495,16 @@ code {
   color: var(--warn);
 }
 
+.badge.away {
+  color: var(--warn);
+  font-size: 0.75rem;
+}
+
+.tile.away .tile-video,
+.tile.away .avatar {
+  opacity: 0.4;
+}
+
 .audio-sink {
   display: none;
 }

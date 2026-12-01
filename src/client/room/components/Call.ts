@@ -110,7 +110,11 @@ const toMessage = (event: ConnectionEvent) => {
       const message = event.message
       switch (message._tag) {
         case "Welcomed":
-          return CallMessage.ReceivedWelcome(message)
+          return CallMessage.ReceivedWelcome({
+            selfId: message.selfId,
+            participants: message.participants,
+            chat: message.chat
+          })
         case "ChangedParticipants":
           return CallMessage.ChangedParticipants(message)
         case "PostedChat":
@@ -152,6 +156,7 @@ interface Tile {
   readonly kind: "camera" | "screen"
   readonly name: string
   readonly self: boolean
+  readonly connected: boolean
   readonly status: MediaStatus
   readonly video: TrackRef | null
 }
@@ -184,7 +189,8 @@ const tileView = CallDef.fragment((h, tile: Tile) => {
       .prop("muted", true)
       .onMount(ShowRemoteVideo({ track: tile.video }))
 
-  return h.figure.key(tile.key).class("tile", tile.kind, tile.status.handRaised && tile.kind === "camera" && "hand")
+  return h.figure.key(tile.key)
+    .class("tile", tile.kind, tile.status.handRaised && tile.kind === "camera" && "hand", !tile.connected && "away")
     .children(
       video ?? h.div.class("avatar").attr("aria-hidden", "true").children(initials(tile.name) || "?"),
       h.figcaption.class("tile-label").children(
@@ -192,6 +198,7 @@ const tileView = CallDef.fragment((h, tile: Tile) => {
           h.span.class("badge muted").attr("title", "Muted").children(Icon(h, "microphoneOff")),
         tile.kind === "camera" && tile.status.handRaised &&
           h.span.class("badge hand").attr("title", "Hand raised").children(Icon(h, "hand")),
+        !tile.connected && h.span.class("badge away").children("Reconnecting…"),
         h.span.class("tile-name").children(
           tile.kind === "screen" ? `${tile.name}'s screen` : tile.self ? `${tile.name} (you)` : tile.name
         )
@@ -330,9 +337,9 @@ export const CallNoDeps = CallDef.make({
     const remote = model.participants.filter((participant) => participant.id !== model.selfId)
     const selfStatus = statusOf(local, model.handRaised)
     const selfTiles: ReadonlyArray<Tile> = [
-      { key: "self-camera", kind: "camera", name, self: true, status: selfStatus, video: null },
+      { key: "self-camera", kind: "camera", name, self: true, connected: true, status: selfStatus, video: null },
       ...(local.screensharing
-        ? [{ key: "self-screen", kind: "screen", name, self: true, status: selfStatus, video: null } as const]
+        ? [{ key: "self-screen", kind: "screen", name, self: true, connected: true, status: selfStatus, video: null } satisfies Tile]
         : [])
     ]
     const remoteTiles: ReadonlyArray<Tile> = remote.flatMap((participant): ReadonlyArray<Tile> => [
@@ -341,6 +348,7 @@ export const CallNoDeps = CallDef.make({
         kind: "camera",
         name: participant.name,
         self: false,
+        connected: participant.connected,
         status: participant.status,
         video: participant.tracks.video
       },
@@ -350,9 +358,10 @@ export const CallNoDeps = CallDef.make({
           kind: "screen",
           name: participant.name,
           self: false,
+          connected: participant.connected,
           status: participant.status,
           video: participant.tracks.screenVideo
-        } as const]
+        } satisfies Tile]
         : [])
     ])
     const tiles = [...selfTiles, ...remoteTiles]
