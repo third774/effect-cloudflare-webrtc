@@ -1,0 +1,28 @@
+{
+	"name": "effect-calls",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "cf dev",
+		"build": "cf build",
+		"deploy": "cf deploy",
+		"typecheck": "cf workers types && tsc -p tsconfig.json && tsc -p tsconfig.client.json"
+	},
+	"devDependencies": {
+		"@cloudflare/vite-plugin": "beta",
+		"cf": "^1.0.0-beta.23",
+		"typescript": "^7.0.2",
+		"vite": "^8.3.0"
+	},
+	"dependencies": {
+		"@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@main",
+		"@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@main",
+		"effect": "^4.1.7",
+		"partytracks": "^0.0.56",
+		"rxjs": "^7.8.2",
+		"webrtc-adapter": "^9.0.6"
+	},
+	"imports": {
+		"#domain/*": "./src/domain/*.ts"
+	}
+}
