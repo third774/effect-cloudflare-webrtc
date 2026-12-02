@@ -1,10 +1,18 @@
 import { RoomId, RoomSummary } from "#domain/Protocol"
+import { CloudflareCluster } from "@effect/platform-cloudflare"
 import { env, exports } from "cloudflare:workers"
 import { Effect, Layer, Schema } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { routePartyTracksRequest } from "partytracks/server"
+import { initialize } from "./Application.ts"
+import { Room } from "./room/RoomEntity.ts"
 
-export { Room } from "./Room.ts"
+export { ClusterEntity } from "./RoomHost.ts"
+export {
+  ClusterDurableQueue,
+  ClusterSingleton,
+  ClusterWorkflow
+} from "@effect/platform-cloudflare/CloudflareDurableObjects"
 
 const RoomParams = Schema.Struct({ roomId: RoomId })
 const encodeSummary = HttpServerResponse.schemaJson(RoomSummary)
@@ -19,12 +27,21 @@ const RoomSummaryRoute = HttpRouter.add(
   "/api/rooms/:roomId",
   Effect.gen(function*() {
     const { roomId } = yield* HttpRouter.schemaParams(RoomParams)
-    const participants = yield* Effect.promise(() => exports.Room.getByName(roomId).participants())
+    const rooms = yield* Room.client
+    const participants = yield* rooms(roomId).Summary()
     return yield* encodeSummary({ roomId, participants })
-  }).pipe(Effect.catchTag("SchemaError", notFound))
+  }).pipe(
+    Effect.catchTag("SchemaError", notFound),
+    Effect.catch((error) =>
+      Effect.as(
+        Effect.logError("Could not read a room", error),
+        HttpServerResponse.text("The room is not available", { status: 503 })
+      )
+    )
+  )
 )
 
-// The room's WebSocket. The Durable Object accepts it, so the upgrade
+// The room's WebSocket. The room's Durable Object accepts it, so the upgrade
 // response is passed through untouched.
 const RoomSocketRoute = HttpRouter.add(
   "GET",
@@ -32,7 +49,8 @@ const RoomSocketRoute = HttpRouter.add(
   Effect.gen(function*() {
     const { roomId } = yield* HttpRouter.schemaParams(RoomParams)
     const request = yield* webRequest
-    const response = yield* Effect.promise(() => exports.Room.getByName(roomId).fetch(request))
+    const room = exports.ClusterEntity.getByName(CloudflareCluster.encodeName(Room.type, roomId))
+    const response = yield* Effect.promise(() => room.fetch(request))
     return HttpServerResponse.raw(response)
   }).pipe(Effect.catchTag("SchemaError", notFound))
 )
@@ -61,5 +79,5 @@ const App = Layer.mergeAll(RoomSummaryRoute, RoomSocketRoute, PartyTracksRoute)
 const { handler } = HttpRouter.toWebHandler(App, { disableLogger: true })
 
 export default {
-  fetch: (request) => handler(request)
+  fetch: async (request, env) => handler(request, await initialize(env))
 } satisfies ExportedHandler<Env>

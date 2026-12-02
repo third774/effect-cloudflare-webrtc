@@ -12,7 +12,14 @@ export default defineConfig({
 			runWorkerFirst: ["/api/*", "/partytracks/*"],
 		},
 		exports: {
-			Room: exports.durableObject({ storage: "sqlite" }),
+			// Rooms used to run on their own class. They now run as cluster
+			// entities, and the old rooms' state is not kept.
+			Room: exports.durableObject({ state: "deleted" }),
+			// The Effect Cluster classes. Rooms are entities on `ClusterEntity`.
+			ClusterEntity: exports.durableObject({ storage: "sqlite" }),
+			ClusterWorkflow: exports.durableObject({ storage: "sqlite" }),
+			ClusterDurableQueue: exports.durableObject({ storage: "sqlite" }),
+			ClusterSingleton: exports.durableObject({ storage: "sqlite" }),
 		},
 		env: {
 			SFU_APP_ID: bindings.secret(),
