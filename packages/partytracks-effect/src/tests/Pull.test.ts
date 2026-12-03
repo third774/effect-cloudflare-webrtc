@@ -2,11 +2,17 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import { PartyTracks } from "../effect/client/PartyTracks";
-import { advance, makeTestEnvironment, waitForTag } from "./helpers";
+import {
+  advance,
+  eventuallyEffect,
+  makeTestEnvironment,
+  waitForTag
+} from "./helpers";
 
 import type { PulledTrack, PullState } from "../effect/client/PartyTracks";
 import type { TrackMetadata } from "../effect/client/TrackMetadata";
@@ -496,4 +502,78 @@ describe("Pull", () => {
       }).pipe(Effect.provide(env.layer));
     }
   );
+
+  it.effect("BUG-36 a pull fails when the session fails", () => {
+    const env = makeTestEnvironment({ sessionRetry: Schedule.recurs(0) });
+    return Effect.gen(function* () {
+      env.sfu.respondAlways("/sessions/new", {
+        status: 503,
+        body: { errorCode: "internal_error" }
+      });
+      const partyTracks = yield* PartyTracks;
+      const pulled = yield* partyTracks.pull(remote("camera"));
+      const failed = yield* waitFor(pulled, "Failed");
+      expect(failed.error).toMatchObject({
+        _tag: "SessionFailed",
+        error: { _tag: "ApiResponseError", status: 503 }
+      });
+      yield* advance(1_000);
+      expect(yield* pulled.state.get).toMatchObject({ _tag: "Failed" });
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect(
+    "BUG-41 a failed pull is not requested again after a reconnect",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.trackErrors.set("camera", { errorCode: "invalid_params" });
+        const partyTracks = yield* PartyTracks;
+        const pulled = yield* partyTracks.pull(remote("camera"));
+        yield* waitFor(pulled, "Failed");
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        env.peerConnections.latest().setConnectionState("failed");
+        yield* advance(1_000);
+        // A new session is made, and the failed track is not pulled there.
+        expect(env.sfu.sessions.has("session-1")).toBe(true);
+        expect(
+          env.sfu.requestsTo("/tracks/new").map((r) => r.path.split("/")[2])
+        ).toEqual(["session-0"]);
+        expect(yield* pulled.state.get).toMatchObject({ _tag: "Failed" });
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect("BUG-45 the attempt count starts again on new metadata", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      env.sfu.respondAlways("/tracks/new", {
+        status: 503,
+        body: { errorCode: "internal_error" }
+      });
+      const partyTracks = yield* PartyTracks;
+      const source = yield* makeMetadataSource;
+      const pulled = yield* partyTracks.pull(source.stream);
+      yield* source.emit(remote("camera"));
+      yield* waitFor(pulled, "Retrying");
+      yield* advance(260);
+      expect(yield* pulled.state.get).toMatchObject({
+        _tag: "Retrying",
+        attempt: 2
+      });
+      // The publisher made a new session, so the pull starts a new cycle.
+      yield* source.emit(remote("camera", "publisher-2"));
+      const retrying = yield* eventuallyEffect(
+        Effect.map(pulled.state.get, (state) =>
+          state._tag === "Retrying" &&
+          state.metadata.sessionId === "publisher-2"
+            ? state
+            : undefined
+        ),
+        1_000
+      );
+      expect(retrying.attempt).toBe(1);
+      expect(retrying.metadata).toEqual(remote("camera", "publisher-2"));
+    }).pipe(Effect.provide(env.layer));
+  });
 });
