@@ -158,7 +158,7 @@ export interface AudioSink {
   readonly devices: Readable<ReadonlyArray<MediaDeviceInfo>>;
   /** False when the browser blocked the element. */
   readonly isPlaying: Readable<boolean>;
-  /** Removes all tracks from the element. */
+  /** Removes all tracks from the element and stops the attachments. */
   dispose(): Promise<void>;
 }
 
@@ -285,6 +285,17 @@ class Lazy<Handle> {
       await this.runtime().runPromise(Scope.close(this.scope, Exit.void));
     }
   };
+
+  /**
+   * A child scope of the scope of the handle. `dispose()` closes it. It is
+   * `undefined` after `dispose`.
+   */
+  childScope = async (): Promise<Scope.Closeable | undefined> => {
+    if (this.disposed) return undefined;
+    await this.ensure();
+    if (this.disposed || this.scope === undefined) return undefined;
+    return Scope.forkUnsafe(this.scope);
+  };
 }
 
 const toCoreTransform =
@@ -328,21 +339,24 @@ const plainTrack = <Handle, E extends SourceError>(
     lazy.command((handle) => pick(handle).toggleBroadcasting),
   onError: (listener) => lazy.listen((handle) => pick(handle).errors, listener),
   addTransform: (transform) => {
-    const added = lazy.ensure().then((handle) =>
-      lazy.runtime().runPromise(
+    const added = lazy.childScope().then((scope) => {
+      const handle = lazy.ready;
+      if (scope === undefined || handle === undefined) return undefined;
+      return lazy.runtime().runPromise(
         Effect.gen(function* () {
-          const scope = yield* Scope.make();
           yield* pick(handle)
             .addTransform(toCoreTransform(transform))
             .pipe(Scope.provide(scope));
           return scope;
         })
-      )
-    );
-    return () => {
-      void added.then((scope) =>
-        lazy.runtime().runPromise(Scope.close(scope, Exit.void))
       );
+    });
+    return () => {
+      void added.then((scope) => {
+        if (scope !== undefined) {
+          void lazy.runtime().runPromise(Scope.close(scope, Exit.void));
+        }
+      });
     };
   }
 });
@@ -448,21 +462,24 @@ export function makeSources(
       void lazy.ensure();
       return {
         attach: (track) => {
-          const attached = lazy.ensure().then((handle) =>
-            lazy.runtime().runPromise(
+          const attached = lazy.childScope().then((scope) => {
+            const handle = lazy.ready;
+            if (scope === undefined || handle === undefined) return undefined;
+            return lazy.runtime().runPromise(
               Effect.gen(function* () {
-                const scope = yield* Scope.make();
                 yield* handle
                   .attach(streamOf(track))
                   .pipe(Scope.provide(scope));
                 return scope;
               })
-            )
-          );
-          return () => {
-            void attached.then((scope) =>
-              lazy.runtime().runPromise(Scope.close(scope, Exit.void))
             );
+          });
+          return () => {
+            void attached.then((scope) => {
+              if (scope !== undefined) {
+                void lazy.runtime().runPromise(Scope.close(scope, Exit.void));
+              }
+            });
           };
         },
         isSinkIdSupported: options.audioElement.setSinkId !== undefined,

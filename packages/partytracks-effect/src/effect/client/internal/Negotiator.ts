@@ -1,8 +1,12 @@
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as PubSub from "effect/PubSub";
+import * as Pull from "effect/Pull";
 import * as Request from "effect/Request";
 import * as RequestResolver from "effect/RequestResolver";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 
 import {
@@ -34,6 +38,11 @@ export interface PushInput {
   readonly trackName: string;
   readonly track: MediaStreamTrack;
   readonly sendEncodings: ReadonlyArray<RTCRtpEncodingParameters>;
+  /**
+   * Called before each retry of the exchange, with the error and the number
+   * of the attempt that failed. It must not fail and must not block.
+   */
+  readonly onRetry: (error: PushError, attempt: number) => Effect.Effect<void>;
 }
 
 export interface PushResult {
@@ -56,10 +65,10 @@ type NegotiationPushError = PushError;
 export interface Negotiator {
   readonly push: (
     input: PushInput
-  ) => Effect.Effect<PushResult, NegotiationPushError>;
+  ) => Effect.Effect<PushResult, NegotiationPushError, Scope.Scope>;
   readonly pull: (
     input: PullTrackRequest
-  ) => Effect.Effect<PullResult, PullError>;
+  ) => Effect.Effect<PullResult, PullError, Scope.Scope>;
   /**
    * Closes the track with this `mid` in the background. It returns
    * immediately. The work belongs to the session: when the session ends, the
@@ -72,13 +81,21 @@ export interface Negotiator {
 }
 
 class PushRequest extends Request.TaggedClass("PushRequest")<
-  { readonly input: PushInput },
+  {
+    readonly input: PushInput;
+    /** Completed when the caller no longer waits for the result. */
+    readonly abandoned: Deferred.Deferred<void>;
+  },
   PushResult,
   NegotiationPushError
 > {}
 
 class PullRequest extends Request.TaggedClass("PullRequest")<
-  { readonly input: PullTrackRequest },
+  {
+    readonly input: PullTrackRequest;
+    /** Completed when the caller no longer waits for the result. */
+    readonly abandoned: Deferred.Deferred<void>;
+  },
   PullResult,
   PullError
 > {}
@@ -96,6 +113,10 @@ const batchDelay = "1 millis";
 // How many times a close is tried again after an error of the SFU.
 const closeRetries = 5;
 
+// How many times the exchange of a push is tried again with the same
+// transceivers after an error of the SFU.
+const pushExchangeRetries = 3;
+
 const trackError = (result: TrackResult, errorCode: string) =>
   new TrackError({
     trackName: result.trackName,
@@ -103,6 +124,51 @@ const trackError = (result: TrackResult, errorCode: string) =>
     errorCode,
     errorDescription: result.errorDescription
   });
+
+/** A close response in which each failed track is already closed. */
+const onlyClosedTracks = (response: TracksResponse) =>
+  response.tracks !== undefined &&
+  response.tracks.some((track) => track.errorCode === "close_track_error") &&
+  response.tracks.every(
+    (track) =>
+      track.errorCode === undefined || track.errorCode === "close_track_error"
+  );
+
+const isCloseTrackError = (error: ApiError | NegotiationOutcomeUnknown) =>
+  error._tag === "ApiResponseError" && error.errorCode === "close_track_error";
+
+/**
+ * Makes a request that the caller can interrupt. The work continues after the
+ * interruption, so that a track that the SFU gives late is closed. The
+ * resolver leaves out a request whose caller stopped waiting before the batch
+ * was sent.
+ */
+const acquireRequest = <A extends { readonly mid: string }, E>(
+  request: (abandoned: Deferred.Deferred<void>) => Effect.Effect<A, E>,
+  close: (mid: string) => Effect.Effect<void>
+): Effect.Effect<A, E, Scope.Scope> =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const abandoned = Deferred.makeUnsafe<void>();
+      const fiber = yield* Effect.forkDetach(request(abandoned));
+      const result = yield* restore(Fiber.join(fiber)).pipe(
+        Effect.onInterrupt(() =>
+          Deferred.succeed(abandoned, void 0).pipe(
+            Effect.andThen(
+              Fiber.await(fiber).pipe(
+                Effect.flatMap((exit) =>
+                  Exit.isSuccess(exit) ? close(exit.value.mid) : Effect.void
+                ),
+                Effect.forkDetach
+              )
+            )
+          )
+        )
+      );
+      yield* Effect.addFinalizer(() => close(result.mid));
+      return result;
+    })
+  );
 
 export const makeNegotiator = (options: {
   readonly api: RealtimeApi["Service"];
@@ -122,9 +188,15 @@ export const makeNegotiator = (options: {
     const unknown = (step: string) => (cause: unknown) =>
       new NegotiationOutcomeUnknown({ step, cause });
 
-    /** A browser SDP call. A rejection leaves the state unknown. */
+    /** A browser SDP call. A rejection or a timeout leaves the state unknown. */
     const sdp = <A>(step: string, call: () => Promise<A>) =>
-      Effect.tryPromise({ try: call, catch: unknown(step) });
+      Effect.tryPromise({ try: call, catch: unknown(step) }).pipe(
+        Effect.timeoutOrElse({
+          duration: config.negotiationTimeout,
+          orElse: () =>
+            Effect.fail(unknown(step)(`The ${step} call did not end`))
+        })
+      );
 
     /** An API call that is part of an exchange. No response: state unknown. */
     const exchangeRequest =
@@ -195,16 +267,32 @@ export const makeNegotiator = (options: {
     const pushResolver = RequestResolver.make<PushRequest>((entries) =>
       queue.withPermit(
         Effect.gen(function* () {
+          yield* Effect.annotateCurrentSpan({ sessionId: auth.sessionId });
+          const live: Array<Request.Entry<PushRequest>> = [];
+          for (const entry of entries) {
+            if (Deferred.isDoneUnsafe(entry.request.abandoned)) {
+              entry.completeUnsafe(Exit.interrupt());
+            } else {
+              live.push(entry);
+            }
+          }
+          if (live.length === 0) return;
+          const only = live.length === 1 ? live[0] : undefined;
+          if (only !== undefined) {
+            yield* Effect.annotateCurrentSpan({
+              trackName: only.request.input.trackName
+            });
+          }
           if (peerConnection.signalingState === "closed") {
             const error = unknown("tracks/new")(
               "The peer connection is closed"
             );
-            for (const entry of entries) entry.completeUnsafe(Exit.fail(error));
+            for (const entry of live) entry.completeUnsafe(Exit.fail(error));
             return;
           }
           // The transceivers are added here, inside the queue, so that each
           // offer contains exactly the transceivers that the request lists.
-          const added = entries.map((entry) => ({
+          const added = live.map((entry) => ({
             entry,
             transceiver: peerConnection.addTransceiver(
               entry.request.input.track,
@@ -240,41 +328,104 @@ export const makeNegotiator = (options: {
             return response;
           });
 
-          const result = yield* Effect.result(exchange);
-          if (result._tag === "Failure") {
-            for (const { transceiver } of added) transceiver.stop();
-            yield* recover(result.failure);
-            for (const { entry } of added) {
-              entry.completeUnsafe(Exit.fail(result.failure));
+          // A transceiver that was never negotiated must not be stopped: each
+          // later offer of the session is then refused. Thus a retry uses the
+          // same transceivers, and a session that cannot use them is replaced.
+          const retryExchange = Effect.gen(function* () {
+            const retryDelay = yield* Schedule.toStepWithSleep(
+              config.trackRetry
+            );
+            let attempt = 0;
+            while (true) {
+              const result = yield* Effect.result(exchange);
+              if (result._tag === "Success") return result.success;
+              const error = result.failure;
+              if (errorAction(error) === "ReplaceSession") {
+                yield* recover(error);
+                for (const { entry } of added) {
+                  entry.completeUnsafe(Exit.fail(error));
+                }
+                return undefined;
+              }
+              yield* recover(error);
+              if (errorAction(error) === "Fail") {
+                // The session cannot make a valid offer with these
+                // transceivers, and it closes its peer connection.
+                for (const { entry } of added) {
+                  entry.completeUnsafe(Exit.fail(error));
+                }
+                yield* fail(unknown("tracks/new")(error));
+                return undefined;
+              }
+              if (
+                attempt >= pushExchangeRetries ||
+                peerConnection.signalingState !== "stable"
+              ) {
+                const replace = unknown("tracks/new")(error);
+                for (const { entry } of added) {
+                  entry.completeUnsafe(Exit.fail(replace));
+                }
+                yield* fail(replace);
+                return undefined;
+              }
+              attempt += 1;
+              yield* Effect.forEach(
+                added,
+                ({ entry }) => entry.request.input.onRetry(error, attempt),
+                { discard: true }
+              );
+              const next = yield* Pull.matchEffect(retryDelay(error), {
+                onSuccess: () => Effect.succeed(true),
+                onFailure: (cause) => Effect.die(cause),
+                onDone: () => Effect.succeed(false)
+              });
+              if (!next) {
+                // The retry policy of the push ended.
+                for (const { entry } of added) {
+                  entry.completeUnsafe(Exit.fail(error));
+                }
+                yield* fail(unknown("tracks/new")(error));
+                return undefined;
+              }
             }
-            return;
-          }
+          });
 
+          const response = yield* retryExchange;
+          if (response === undefined) return;
+
+          let sessionError: TrackError | undefined;
           for (const { entry, transceiver } of added) {
             const { mid } = transceiver;
-            const trackResult = result.success.tracks?.find(
-              (t) => t.mid === mid
-            );
+            const trackResult = response.tracks?.find((t) => t.mid === mid);
             if (
               mid === null ||
               trackResult === undefined ||
               trackResult.errorCode !== undefined
             ) {
               transceiver.stop();
-              entry.completeUnsafe(
-                Exit.fail(
-                  trackError(
-                    trackResult ?? { trackName: entry.request.input.trackName },
-                    trackResult?.errorCode ?? "missing_result"
-                  )
-                )
+              const error = trackError(
+                trackResult ?? { trackName: entry.request.input.trackName },
+                trackResult?.errorCode ?? "missing_result"
               );
+              if (
+                sessionError === undefined &&
+                errorAction(error) === "ReplaceSession"
+              ) {
+                sessionError = error;
+              }
+              entry.completeUnsafe(Exit.fail(error));
               continue;
             }
             yield* publish("send", transceiver);
             entry.completeUnsafe(Exit.succeed({ transceiver, mid }));
           }
-        })
+          if (sessionError !== undefined) {
+            yield* fail(unknown("tracks/new")(sessionError));
+          }
+        }).pipe(
+          Effect.annotateLogs({ sessionId: auth.sessionId }),
+          Effect.withSpan("partytracks.negotiate")
+        )
       )
     ).pipe(
       RequestResolver.batchN(config.maxBatchSize),
@@ -286,18 +437,34 @@ export const makeNegotiator = (options: {
     const pullResolver = RequestResolver.make<PullRequest>((entries) =>
       queue.withPermit(
         Effect.gen(function* () {
+          yield* Effect.annotateCurrentSpan({ sessionId: auth.sessionId });
+          const live: Array<Request.Entry<PullRequest>> = [];
+          for (const entry of entries) {
+            if (Deferred.isDoneUnsafe(entry.request.abandoned)) {
+              entry.completeUnsafe(Exit.interrupt());
+            } else {
+              live.push(entry);
+            }
+          }
+          if (live.length === 0) return;
+          const only = live.length === 1 ? live[0] : undefined;
+          if (only !== undefined) {
+            yield* Effect.annotateCurrentSpan({
+              trackName: only.request.input.trackName
+            });
+          }
           if (peerConnection.signalingState === "closed") {
             const error = unknown("tracks/new")(
               "The peer connection is closed"
             );
-            for (const entry of entries) entry.completeUnsafe(Exit.fail(error));
+            for (const entry of live) entry.completeUnsafe(Exit.fail(error));
             return;
           }
           const exchange = Effect.gen(function* () {
             const response = yield* api
               .pullTracks(
                 auth,
-                entries.map((entry) => entry.request.input)
+                live.map((entry) => entry.request.input)
               )
               .pipe(exchangeRequest("tracks/new"));
             if (
@@ -326,14 +493,17 @@ export const makeNegotiator = (options: {
 
           const result = yield* Effect.result(exchange);
           if (result._tag === "Failure") {
-            yield* recover(result.failure);
-            for (const entry of entries) {
+            // The outcome is given before the session ends, so that a pull
+            // sees the error and not the close of the session scope.
+            for (const entry of live) {
               entry.completeUnsafe(Exit.fail(result.failure));
             }
+            yield* recover(result.failure);
             return;
           }
 
-          for (const entry of entries) {
+          let sessionError: TrackError | TransceiverNotFound | undefined;
+          for (const entry of live) {
             const { sessionId, trackName } = entry.request.input;
             const trackResult = result.success.tracks?.find(
               (t) => t.trackName === trackName && t.sessionId === sessionId
@@ -342,14 +512,17 @@ export const makeNegotiator = (options: {
               trackResult === undefined ||
               trackResult.errorCode !== undefined
             ) {
-              entry.completeUnsafe(
-                Exit.fail(
-                  trackError(
-                    trackResult ?? { trackName, sessionId },
-                    trackResult?.errorCode ?? "missing_result"
-                  )
-                )
+              const error = trackError(
+                trackResult ?? { trackName, sessionId },
+                trackResult?.errorCode ?? "missing_result"
               );
+              if (
+                sessionError === undefined &&
+                errorAction(error) === "ReplaceSession"
+              ) {
+                sessionError = error;
+              }
+              entry.completeUnsafe(Exit.fail(error));
               continue;
             }
             const { mid } = trackResult;
@@ -361,7 +534,7 @@ export const makeNegotiator = (options: {
                 trackName,
                 mid: mid ?? undefined
               });
-              yield* fail(unknown("tracks/new")(error));
+              sessionError ??= error;
               entry.completeUnsafe(Exit.fail(error));
               continue;
             }
@@ -374,7 +547,13 @@ export const makeNegotiator = (options: {
               })
             );
           }
-        })
+          if (sessionError !== undefined) {
+            yield* fail(unknown("tracks/new")(sessionError));
+          }
+        }).pipe(
+          Effect.annotateLogs({ sessionId: auth.sessionId }),
+          Effect.withSpan("partytracks.negotiate")
+        )
       )
     ).pipe(
       RequestResolver.batchN(config.maxBatchSize),
@@ -386,6 +565,11 @@ export const makeNegotiator = (options: {
     const closeResolver = RequestResolver.make<CloseRequest>((entries) =>
       queue.withPermit(
         Effect.gen(function* () {
+          yield* Effect.annotateCurrentSpan({ sessionId: auth.sessionId });
+          const only = entries.length === 1 ? entries[0] : undefined;
+          if (only !== undefined) {
+            yield* Effect.annotateCurrentSpan({ mid: only.request.mid });
+          }
           const complete = (
             exit: Exit.Exit<void, ApiError | NegotiationOutcomeUnknown>
           ) => {
@@ -417,9 +601,9 @@ export const makeNegotiator = (options: {
           for (const transceiver of closing) {
             if (transceiver === parked) {
               transceiver.direction = "inactive";
-              yield* Effect.promise(() =>
-                transceiver.sender.replaceTrack(null).catch(() => {})
-              );
+              yield* sdp("replaceTrack", () =>
+                transceiver.sender.replaceTrack(null)
+              ).pipe(Effect.catch(() => Effect.void));
             } else {
               transceiver.stop();
             }
@@ -440,6 +624,19 @@ export const makeNegotiator = (options: {
             const response = yield* api
               .closeTracks(auth, offer.sdp ?? "", mids)
               .pipe(exchangeRequest("tracks/close"));
+            if (
+              response.sessionDescription === undefined &&
+              onlyClosedTracks(response)
+            ) {
+              // The SFU says that the tracks are closed. Remove the local
+              // offer, so that the next negotiation starts from stable.
+              if (peerConnection.signalingState === "have-local-offer") {
+                yield* sdp("rollback", () =>
+                  peerConnection.setLocalDescription({ type: "rollback" })
+                ).pipe(Effect.catch(fail));
+              }
+              return;
+            }
             const answer = yield* answerOf("tracks/close", response);
             yield* sdp("setRemoteDescription", () =>
               peerConnection.setRemoteDescription(answer)
@@ -452,33 +649,56 @@ export const makeNegotiator = (options: {
             return complete(Exit.fail(result.failure));
           }
           complete(Exit.void);
-        })
+        }).pipe(
+          Effect.annotateLogs({ sessionId: auth.sessionId }),
+          Effect.withSpan("partytracks.negotiate")
+        )
       )
     ).pipe(
       RequestResolver.batchN(config.maxBatchSize),
       RequestResolver.setDelay(batchDelay)
     );
 
-    return {
-      push: (input) => Effect.request(new PushRequest({ input }), pushResolver),
-      pull: (input) => Effect.request(new PullRequest({ input }), pullResolver),
-      close: (mid) =>
-        Effect.request(new CloseRequest({ mid }), closeResolver).pipe(
-          Effect.retry({
-            schedule: config.trackRetry,
-            times: closeRetries,
-            while: (error) => errorAction(error) === "Retry"
-          }),
-          Effect.catch((error) =>
-            Effect.logWarning("A track was not closed on the SFU", error)
-          ),
-          Effect.annotateLogs({ sessionId: auth.sessionId, mid }),
-          Effect.forkIn(options.scope),
-          Effect.asVoid
+    const close = (mid: string) =>
+      Effect.request(new CloseRequest({ mid }), closeResolver).pipe(
+        Effect.retry({
+          schedule: config.trackRetry,
+          times: closeRetries,
+          while: (error) =>
+            errorAction(error) === "Retry" && !isCloseTrackError(error)
+        }),
+        Effect.catch((error) =>
+          isCloseTrackError(error)
+            ? Effect.logDebug("The SFU says that the track is closed", error)
+            : Effect.logWarning("A track was not closed on the SFU", error)
         ),
+        Effect.annotateLogs({ sessionId: auth.sessionId, mid }),
+        Effect.forkIn(options.scope),
+        Effect.asVoid
+      );
+
+    return {
+      push: (input) =>
+        acquireRequest(
+          (abandoned) =>
+            Effect.request(new PushRequest({ input, abandoned }), pushResolver),
+          close
+        ),
+      pull: (input) =>
+        acquireRequest(
+          (abandoned) =>
+            Effect.request(new PullRequest({ input, abandoned }), pullResolver),
+          close
+        ),
+      close,
       update: (track) =>
         queue.withPermit(
           Effect.gen(function* () {
+            yield* Effect.annotateCurrentSpan({
+              sessionId: auth.sessionId,
+              trackName: track.trackName,
+              mid: track.mid
+            });
             const response = yield* api.updateTracks(auth, [track]);
             const failed = response.tracks?.find(
               (t) => t.errorCode !== undefined
@@ -486,7 +706,10 @@ export const makeNegotiator = (options: {
             if (failed?.errorCode !== undefined) {
               return yield* trackError(failed, failed.errorCode);
             }
-          })
+          }).pipe(
+            Effect.annotateLogs({ sessionId: auth.sessionId }),
+            Effect.withSpan("partytracks.negotiate")
+          )
         )
     };
   });

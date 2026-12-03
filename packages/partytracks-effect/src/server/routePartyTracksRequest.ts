@@ -4,6 +4,9 @@ export const sessionTokenHeader = "x-partytracks-session-token";
 /** The `errorCode` of the response when the session token is not valid. */
 export const sessionTokenInvalidCode = "partytracks_session_token_invalid";
 
+/** The `errorCode` of the response when the path can escape its session. */
+export const invalidPathCode = "partytracks_invalid_path";
+
 export interface RoutePartyTracksRequestOptions {
   /**
    * Cloudflare Realtime SFU App ID. Get it here:
@@ -160,6 +163,19 @@ const defaultIceServers = [
   { urls: ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:53"] }
 ];
 
+const encodedSeparator = /%2f|%5c/i;
+const dotSegment = /^(?:\.|%2e){1,2}$/i;
+
+/**
+ * True if the path has an encoded separator or a dot segment. A proxy that
+ * decodes and resolves such a path can reach another session, or a path
+ * outside `/sessions/`.
+ */
+export function pathEscapesSession(path: string): boolean {
+  if (path.includes("\\") || encodedSeparator.test(path)) return true;
+  return path.split("/").some((segment) => dotSegment.test(segment));
+}
+
 /**
  * Sends a request of the partytracks client to the Realtime SFU API, with
  * the app token that only the server has.
@@ -197,6 +213,12 @@ export async function routePartyTracksRequest(
     return new Response(null, { status: 404 });
   }
   const path = url.pathname.slice(prefix.length);
+  if (pathEscapesSession(path)) {
+    return json(400, {
+      errorCode: invalidPathCode,
+      errorDescription: "The path of the request is not a plain path."
+    });
+  }
 
   if (path === "/generate-ice-servers") {
     if (turnServerAppId === undefined || turnServerAppToken === undefined) {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
 import { pullStream, pushStream } from "../effect/client/PartyTracks";
@@ -100,4 +101,32 @@ describe("Stream helpers", () => {
       });
     }).pipe(Effect.provide(env.layer));
   });
+
+  it.effect(
+    "BUG-36 pushStream and pullStream fail when the session fails",
+    () => {
+      const env = makeTestEnvironment({ sessionRetry: Schedule.recurs(0) });
+      env.sfu.respondAlways("/sessions/new", {
+        status: 503,
+        body: { errorCode: "internal_error" }
+      });
+      return Effect.gen(function* () {
+        const pushFiber = yield* pushStream(
+          Stream.make(new FakeMediaStreamTrack("audio"))
+        ).pipe(Stream.runDrain, Effect.flip, Effect.forkChild);
+        const pullFiber = yield* pullStream(remote).pipe(
+          Stream.runDrain,
+          Effect.flip,
+          Effect.forkChild
+        );
+        yield* advance(20);
+        expect(yield* Fiber.join(pushFiber)).toMatchObject({
+          _tag: "SessionFailed"
+        });
+        expect(yield* Fiber.join(pullFiber)).toMatchObject({
+          _tag: "SessionFailed"
+        });
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
 });

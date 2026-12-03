@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -41,6 +42,13 @@ export const trackIsHealthy = (track: MediaStreamTrack) =>
 // for the speaker of a headset.
 const listChangeDelay = Duration.millis(50);
 
+// A track that stays in use for at least this long resets the count of the
+// reacquisitions of its device.
+const reacquisitionResetMillis = 10_000;
+
+// After this many reacquisitions in a row, the device is treated as failed.
+const maxReacquisitions = 3;
+
 type Outcome =
   /** Try the next device of the list. */
   | "next"
@@ -49,6 +57,12 @@ type Outcome =
   /** Start again from the top of the list. */
   | "restart";
 
+interface AttemptResult {
+  readonly outcome: Outcome;
+  /** How long the track of the device stayed in use. 0 when there was none. */
+  readonly usedMillis: number;
+}
+
 /**
  * A track from the first device of the list that gives a healthy track.
  *
@@ -56,7 +70,8 @@ type Outcome =
  *   healthy is skipped.
  * - When the track ends, the next device is tried.
  * - When the track becomes muted, or is not healthy when the page becomes
- *   visible, the same device is acquired again.
+ *   visible, the same device is acquired again. After three reacquisitions
+ *   in a row, the device is treated as failed.
  * - When the list changes and its first device is not the active device,
  *   the devices are tried again from the top.
  *
@@ -129,7 +144,7 @@ export const resilientTrack = (
       const attempt = (
         device: MediaDeviceInfo,
         usedList: ReadonlyArray<MediaDeviceInfo>
-      ) =>
+      ): Effect.Effect<AttemptResult, SourceError> =>
         Effect.gen(function* () {
           yield* Effect.logDebug(`Requesting the device "${device.label}"`);
           const stream = yield* media.getUserMedia(request(device)).pipe(
@@ -146,14 +161,15 @@ export const resilientTrack = (
             yield* Effect.logDebug(
               `The device "${device.label}" is not available`
             );
-            return "next";
+            return { outcome: "next", usedMillis: 0 } satisfies AttemptResult;
           }
           yield* Effect.logDebug(`The device "${device.label}" gave a track`);
           const [track] =
             kind === "videoinput"
               ? stream.value.getVideoTracks()
               : stream.value.getAudioTracks();
-          if (track === undefined) return "next";
+          if (track === undefined)
+            return { outcome: "next", usedMillis: 0 } satisfies AttemptResult;
           if (!trackIsHealthy(track)) {
             yield* Effect.logDebug(
               `The track of the device "${device.label}" is not healthy`
@@ -161,7 +177,7 @@ export const resilientTrack = (
             if (options.onDeviceFailure !== undefined) {
               yield* options.onDeviceFailure(device);
             }
-            return "next";
+            return { outcome: "next", usedMillis: 0 } satisfies AttemptResult;
           }
           if (device.deviceId === "" && device.groupId === "") {
             yield* reportSelection(track);
@@ -184,6 +200,7 @@ export const resilientTrack = (
           yield* listen("ended", "next");
           yield* listen("mute", "again");
           yield* Queue.offer(queue, track);
+          const startedAt = yield* Clock.currentTimeMillis;
 
           const activeDeviceId =
             track.getSettings().deviceId ?? device.deviceId;
@@ -204,8 +221,18 @@ export const resilientTrack = (
             [Stream.fromQueue(trackEvents), notHealthy, listChanged],
             { concurrency: "unbounded" }
           ).pipe(Stream.runHead);
-          return Option.getOrElse(outcome, (): Outcome => "next");
-        }).pipe(Effect.scoped);
+          const endedAt = yield* Clock.currentTimeMillis;
+          return {
+            outcome: Option.getOrElse(outcome, (): Outcome => "next"),
+            usedMillis: endedAt - startedAt
+          } satisfies AttemptResult;
+        }).pipe(
+          Effect.annotateLogs({ kind, deviceId: device.deviceId }),
+          Effect.scoped,
+          Effect.withSpan("partytracks.acquire", {
+            attributes: { kind, deviceId: device.deviceId }
+          })
+        );
 
       let tried: ReadonlyArray<MediaDeviceInfo> = [];
       while (true) {
@@ -214,9 +241,25 @@ export const resilientTrack = (
           (candidate) => !tried.some((item) => sameDevice(item, candidate))
         );
         if (device === undefined) return yield* new DevicesExhausted({ kind });
-        let outcome: Outcome = yield* attempt(device, list);
-        while (outcome === "again") outcome = yield* attempt(device, list);
-        tried = outcome === "restart" ? [] : [...tried, device];
+        let result = yield* attempt(device, list);
+        let againCount = 0;
+        while (result.outcome === "again") {
+          // A track that was in use for a long time does not count.
+          if (result.usedMillis >= reacquisitionResetMillis) againCount = 0;
+          againCount += 1;
+          if (againCount >= maxReacquisitions) {
+            yield* Effect.logDebug(
+              `The device "${device.label}" mutes again and again`
+            );
+            if (options.onDeviceFailure !== undefined) {
+              yield* options.onDeviceFailure(device);
+            }
+            result = { outcome: "next", usedMillis: 0 };
+            break;
+          }
+          result = yield* attempt(device, list);
+        }
+        tried = result.outcome === "restart" ? [] : [...tried, device];
       }
     })
   );

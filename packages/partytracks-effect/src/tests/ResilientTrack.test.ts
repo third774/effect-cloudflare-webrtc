@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { resilientTrack } from "../effect/client/ResilientTrack";
 import { FakeMediaBackend, makeDevice } from "./fakes/FakeMedia";
@@ -286,6 +287,58 @@ describe("resilientTrack", () => {
         yield* eventually(() => tracks.length === 2);
         expect(labels(tracks)).toEqual(["Built-in", "Headset"]);
         expect(failures).toEqual(["Built-in"]);
+      }).pipe(Effect.provide(media.layer));
+    }
+  );
+
+  it.effect("BUG-48 a device that mutes again and again fails over", () => {
+    const { media } = setup();
+    return Effect.gen(function* () {
+      const failures: string[] = [];
+      const { tracks } = yield* start({
+        onDeviceFailure: (device) =>
+          Effect.sync(() => failures.push(device.label))
+      });
+      yield* eventually(() => tracks.length === 1);
+      for (let count = 2; count <= 4; count++) {
+        yield* TestClock.adjust("1 seconds");
+        media.lastTrack().setMuted(true);
+        yield* eventually(() => tracks.length === count);
+      }
+      expect(labels(tracks)).toEqual([
+        "Built-in",
+        "Built-in",
+        "Built-in",
+        "Headset"
+      ]);
+      expect(failures).toEqual(["Built-in"]);
+    }).pipe(Effect.provide(media.layer));
+  });
+
+  it.effect(
+    "BUG-48 a device that mutes after a long time is acquired again",
+    () => {
+      const { media } = setup();
+      return Effect.gen(function* () {
+        const failures: string[] = [];
+        const { tracks } = yield* start({
+          onDeviceFailure: (device) =>
+            Effect.sync(() => failures.push(device.label))
+        });
+        yield* eventually(() => tracks.length === 1);
+        for (let count = 2; count <= 5; count++) {
+          yield* TestClock.adjust("20 seconds");
+          media.lastTrack().setMuted(true);
+          yield* eventually(() => tracks.length === count);
+        }
+        expect(labels(tracks)).toEqual([
+          "Built-in",
+          "Built-in",
+          "Built-in",
+          "Built-in",
+          "Built-in"
+        ]);
+        expect(failures).toEqual([]);
       }).pipe(Effect.provide(media.layer));
     }
   );

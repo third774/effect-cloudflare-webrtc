@@ -9,7 +9,7 @@ import { DevicePreferences } from "./DevicePreferences";
 import { blackVideoTrack, inaudibleAudioTrack } from "./FallbackTracks";
 import { MediaDevices, sameDeviceList } from "./MediaDevices";
 import { resilientTrack } from "./ResilientTrack";
-import { sortByPriority } from "./internal/devicePriority";
+import { matchesDevice, sortByPriority } from "./internal/devicePriority";
 import { identical } from "./internal/identical";
 import { withMicrotaskScheduler } from "./internal/scheduler";
 
@@ -158,7 +158,18 @@ const makeDevice =
           preferences
             .deprioritize(device)
             .pipe(Effect.andThen(PubSub.publish(failures, device))),
-        onUnconstrainedDeviceSelection: preferences.setPreferred
+        onUnconstrainedDeviceSelection: (device) =>
+          Effect.gen(function* () {
+            const current = yield* SubscriptionRef.get(state);
+            // The browser can select a device that failed. The user did not
+            // select it, so it stays deprioritized.
+            if (
+              current.deprioritized.some((item) => matchesDevice(item, device))
+            ) {
+              return;
+            }
+            yield* preferences.setPreferred(device);
+          })
       }).pipe(
         Stream.tap((track) =>
           setActiveDeviceId(Option.fromNullishOr(track.getSettings().deviceId))

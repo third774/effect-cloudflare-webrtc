@@ -9,18 +9,24 @@ Effect API, the plain API, the React hooks, and the server. The live tests
 pass on a real SFU in three browser engines. Checkpoints B and C (your
 manual tests and your approval) are open. `partytracks` is not replaced.**
 
+**A review on 2026-12-02 found BUG-34 to BUG-57 in
+[02](./02-known-issues.md#part-2-partytracks-effect). On 2026-12-03 all of
+them were fixed on the branch `fix/integration`, except BUG-50 (deferred).
+BUG-56 is not a defect. The live tests pass on a real SFU in three browser
+engines. The branch is not merged into `main` yet.**
+
 ## Pages
 
-| Page                                                      | Contents                                                                               |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| [01 Current behavior](./01-current-behavior.md)           | Each behavior of the RxJS implementation, with an ID and a carry-over decision.        |
-| [02 Known issues](./02-known-issues.md)                   | Bugs and hazards found in the RxJS implementation. The new version must not copy them. |
-| [03 RxJS to Effect](./03-rxjs-to-effect.md)               | Which Effect module replaces each RxJS pattern, and the risks of the change.           |
-| [04 Effect API](./04-api-effect.md)                       | Proposed API for Effect applications.                                                  |
-| [05 Plain API](./05-api-plain.md)                         | Proposed API for applications that do not use Effect.                                  |
-| [06 Decisions and open questions](./06-open-questions.md) | The decisions that were made, and the questions that are open.                         |
-| [07 Spike results](./07-spike-results.md)                 | The results of the spikes, and facts from the SFU documentation.                       |
-| [08 Implementation plan](./08-implementation-plan.md)     | The phases, the checkpoints, and the test strategy.                                    |
+| Page                                                      | Contents                                                                              |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| [01 Current behavior](./01-current-behavior.md)           | Each behavior of the RxJS implementation, with an ID and a carry-over decision.       |
+| [02 Known issues](./02-known-issues.md)                   | Bugs and hazards in the RxJS implementation, and open issues in `partytracks-effect`. |
+| [03 RxJS to Effect](./03-rxjs-to-effect.md)               | Which Effect module replaces each RxJS pattern, and the risks of the change.          |
+| [04 Effect API](./04-api-effect.md)                       | Proposed API for Effect applications.                                                 |
+| [05 Plain API](./05-api-plain.md)                         | Proposed API for applications that do not use Effect.                                 |
+| [06 Decisions and open questions](./06-open-questions.md) | The decisions that were made, and the questions that are open.                        |
+| [07 Spike results](./07-spike-results.md)                 | The results of the spikes, and facts from the SFU documentation.                      |
+| [08 Implementation plan](./08-implementation-plan.md)     | The phases, the checkpoints, and the test strategy.                                   |
 
 ## Goals
 
@@ -47,7 +53,8 @@ manual tests and your approval) are open. `partytracks` is not replaced.**
 
 - Each behavior in [01](./01-current-behavior.md) has a stable ID
   (for example `PUSH-04`). Use the ID in tests, commits, and discussions.
-- Each issue in [02](./02-known-issues.md) has an ID (`BUG-nn`).
+- Each issue in [02](./02-known-issues.md) has an ID (`BUG-nn`). Add new
+  issues of `partytracks-effect` to its Part 2, with the next free ID.
 - When a decision is made, record it in
   [06 Decisions and open questions](./06-open-questions.md) and update the
   page that it changes.

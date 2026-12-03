@@ -98,6 +98,7 @@ Each error is a `Schema.TaggedError` class (Q-18). Source:
 | `TrackError`                | `trackName?`, `mid?`, `errorCode`, `errorDescription?`                                                               | A track entry of a response has an error.                                                                                                                                                                |
 | `TransceiverNotFound`       | `trackName?`, `mid?`                                                                                                 | The SFU answered a pull, but the peer connection has no transceiver for it (BUG-18).                                                                                                                     |
 | `SenderError`               | `operation`, `cause`                                                                                                 | `replaceTrack` or `setParameters` rejected (BUG-14).                                                                                                                                                     |
+| `SessionFailed`             | `error`: `SessionError`                                                                                              | The session failed, and its retry policy ended. A push or pull that waits for a session cannot continue (BUG-36).                                                                                        |
 
 ```ts
 type ApiError =
@@ -254,11 +255,16 @@ type SessionState =
 
 `attempt` is the number of sessions that failed one after the other. The
 retry delay starts again from its first value only after a session stayed
-connected for `sessionStableAfter` (BUG-07). After such a session ends, the
-new session is made with no delay.
+`connected` for `sessionStableAfter` with no break (BUG-07, BUG-37). A break
+in the connection starts the time again. When one connected period was long
+enough, a later short period does not change this. After such a session
+ends, the new session is made with no delay.
 
-`Failed` occurs only with a `sessionRetry` policy that ends. The default
-policy has no end.
+`Failed` occurs when the `sessionRetry` policy ends. It also occurs at once
+for an error whose action in the Q-08 table is "No retry" (for example
+`unauthorized`, `not_found`, or `invalid_params` from `sessions/new`)
+(BUG-35). The default policy has no end, so a transient error is tried again
+forever.
 
 ### Push
 
@@ -280,7 +286,7 @@ interface PushedTrack<E> {
    * (BUG-15).
    */
   readonly metadata: Stream.Stream<TrackMetadata>;
-  /** Applies new encodings with `setParameters` (PUSH-09). They are also used after a reconnect. */
+  /** Applies new encodings with `setParameters` (PUSH-09). A value that is set during a negotiation is applied when the transceiver is ready. The value is also used after a reconnect (BUG-40). */
   readonly setSendEncodings: (
     encodings: ReadonlyArray<RTCRtpEncodingParameters>
   ) => Effect.Effect<void, SenderError>;
@@ -306,8 +312,8 @@ type PushState<E> =
       readonly error: PushError;
       readonly attempt: number;
     }
-  /** The source failed, or no more attempts are made. The track is closed. */
-  | { readonly _tag: "Failed"; readonly error: E | PushError };
+  /** The source failed, the session failed, or no more attempts are made. The track is closed. */
+  | { readonly _tag: "Failed"; readonly error: E | PushError | SessionFailed };
 ```
 
 Behavior that stays the same: PUSH-01 to PUSH-12. A new source track calls
@@ -320,8 +326,13 @@ Details of the implementation:
   that the source gave last is applied with `replaceTrack` immediately after
   the negotiation.
 - An error of the SFU that can be corrected by a retry gives `Retrying`. The
-  local offer is removed with a rollback, the transceiver of that attempt is
-  stopped, and the next attempt adds a new one on the same session.
+  local offer is removed with a rollback, and the exchange is tried again
+  with the same transceivers on the same session, at most 3 times. The
+  negotiation queue waits for these retries. The `mid` is read from the
+  transceiver after the new offer. A transceiver that was never negotiated is
+  not stopped, because the SFU then refuses each later offer of the session
+  (BUG-57). When the retries end, or the error says "No retry", the session
+  is replaced.
 - An error that replaces the session gives `WaitingForSession`.
 - A rejected `replaceTrack` is written to the log. It does not change the
   state.
@@ -330,7 +341,7 @@ Details of the implementation:
 
 ```ts
 interface PullOptions {
-  /** The first simulcast layer. Change it later with `setPreferredRid`. */
+  /** The first simulcast layer. The first pull of a track supplies it. Change it later with `setPreferredRid`. */
   readonly preferredRid?: string;
 }
 
@@ -338,7 +349,10 @@ interface PulledTrack<E> {
   readonly state: Subscribable<PullState<E>>;
   /** Each new track: at the start, after a metadata change, after a reconnect (PULL-03). */
   readonly track: Stream.Stream<MediaStreamTrack>;
-  /** Sends `tracks/update` (PULL-09). Also used for the next re-pull. */
+  /**
+   * Sends `tracks/update` (PULL-09). A value that is set during a negotiation is sent when the track is live (BUG-40).
+   * The value belongs to the track: a call on any pull of the track sets it, and it is used for the next re-pull (BUG-43).
+   */
   readonly setPreferredRid: (
     rid: string
   ) => Effect.Effect<void, ApiError | TrackError>;
@@ -360,7 +374,7 @@ type PullState<E> =
       readonly error: PullError;
       readonly attempt: number;
     }
-  | { readonly _tag: "Failed"; readonly error: E | PullError };
+  | { readonly _tag: "Failed"; readonly error: E | PullError | SessionFailed };
 ```
 
 Two pulls of the same `sessionId` and `trackName` share one transceiver with
@@ -380,12 +394,20 @@ For code that wants the same shape as the RxJS API:
 declare const pushStream: <E, R>(
   source: Stream.Stream<MediaStreamTrack, E, R>,
   options?: PushOptions
-) => Stream.Stream<TrackMetadata, E | PushError, R | PartyTracks>;
+) => Stream.Stream<
+  TrackMetadata,
+  E | PushError | SessionFailed,
+  R | PartyTracks
+>;
 
 declare const pullStream: <E, R>(
   metadata: TrackMetadata | Stream.Stream<TrackMetadata, E, R>,
   options?: PullOptions
-) => Stream.Stream<MediaStreamTrack, E | PullError, R | PartyTracks>;
+) => Stream.Stream<
+  MediaStreamTrack,
+  E | PullError | SessionFailed,
+  R | PartyTracks
+>;
 ```
 
 These streams fail only with a `Failed` state. They are not shared. Use

@@ -2,11 +2,17 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import { PartyTracks } from "../effect/client/PartyTracks";
-import { advance, makeTestEnvironment, waitForTag } from "./helpers";
+import {
+  advance,
+  eventuallyEffect,
+  makeTestEnvironment,
+  waitForTag
+} from "./helpers";
 
 import type { PulledTrack, PullState } from "../effect/client/PartyTracks";
 import type { TrackMetadata } from "../effect/client/TrackMetadata";
@@ -330,6 +336,152 @@ describe("Pull", () => {
     }
   );
 
+  it.effect("BUG-40 setPreferredRid during Negotiating is applied", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      // The response waits, so that the pull stays in `Negotiating` while
+      // the layer changes.
+      env.sfu.respondOnce("/tracks/new", {
+        status: 200,
+        body: {
+          requiresImmediateRenegotiation: true,
+          sessionDescription: {
+            type: "offer",
+            sdp: JSON.stringify({ receive: [{ mid: "0", kind: "video" }] })
+          },
+          tracks: [{ trackName: "camera", sessionId: "publisher", mid: "0" }]
+        },
+        holdBody: true
+      });
+      const partyTracks = yield* PartyTracks;
+      const pulled = yield* partyTracks.pull(remote("camera"), {
+        preferredRid: "h"
+      });
+      yield* waitFor(pulled, "Negotiating");
+      yield* eventuallyEffect(
+        Effect.sync(() => env.sfu.requestsTo("/tracks/new").length === 1)
+      );
+      yield* pulled.setPreferredRid("l");
+      env.sfu.releaseBody();
+      yield* waitFor(pulled, "Live");
+      expect(env.sfu.requestsTo("/tracks/update").map((r) => r.body)).toEqual([
+        {
+          tracks: [
+            {
+              location: "remote",
+              sessionId: "publisher",
+              trackName: "camera",
+              mid: "0",
+              simulcast: { preferredRid: "l" }
+            }
+          ]
+        }
+      ]);
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect(
+    "BUG-40 BUG-42 closing a pull during the late update does not wait for tracks/update",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: true,
+            sessionDescription: {
+              type: "offer",
+              sdp: JSON.stringify({ receive: [{ mid: "0", kind: "video" }] })
+            },
+            tracks: [{ trackName: "camera", sessionId: "publisher", mid: "0" }]
+          },
+          holdBody: true
+        });
+        env.sfu.respondOnce("/tracks/update", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: false,
+            tracks: [{ mid: "0" }]
+          },
+          holdBody: true
+        });
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        const pulled = yield* partyTracks
+          .pull(remote("camera"), { preferredRid: "h" })
+          .pipe(Scope.provide(scope));
+        yield* waitFor(pulled, "Negotiating");
+        yield* eventuallyEffect(
+          Effect.sync(() => env.sfu.requestsTo("/tracks/new").length === 1)
+        );
+        yield* pulled.setPreferredRid("l");
+        env.sfu.releaseBody();
+        yield* eventuallyEffect(
+          Effect.sync(() => env.sfu.requestsTo("/tracks/update").length === 1)
+        );
+        const closing = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.forkDetach
+        );
+        yield* advance(0);
+        expect(closing.pollUnsafe()).toBeDefined();
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect("BUG-43 the shared RID is used after a reconnect", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      const partyTracks = yield* PartyTracks;
+      const a = yield* partyTracks.pull(remote("camera"), {
+        preferredRid: "h"
+      });
+      yield* waitFor(a, "Live");
+      const b = yield* partyTracks.pull(remote("camera"));
+      yield* waitFor(b, "Live");
+      yield* b.setPreferredRid("l");
+      env.peerConnections.latest().setConnectionState("failed");
+      yield* waitFor(b, "WaitingForSession");
+      yield* waitFor(b, "Live", 500);
+      expect(env.sfu.requestsTo("/tracks/new").at(-1)?.body).toMatchObject({
+        tracks: [{ simulcast: { preferredRid: "l" } }]
+      });
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect(
+    "BUG-43 a new pull of the same track after the last close sends its own request",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const partyTracks = yield* PartyTracks;
+        const scopeA = yield* Scope.make();
+        const a = yield* partyTracks
+          .pull(remote("camera"), { preferredRid: "h" })
+          .pipe(Scope.provide(scopeA));
+        yield* waitFor(a, "Live");
+        const scopeB = yield* Scope.make();
+        const b = yield* partyTracks
+          .pull(remote("camera"), { preferredRid: "l" })
+          .pipe(Scope.provide(scopeB));
+        yield* waitFor(b, "Live");
+        // The second pull shares the request of the first one.
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        yield* Scope.close(scopeA, Exit.void);
+        yield* Scope.close(scopeB, Exit.void);
+        yield* advance(30);
+        const scopeC = yield* Scope.make();
+        const c = yield* partyTracks
+          .pull(remote("camera"), { preferredRid: "q" })
+          .pipe(Scope.provide(scopeC));
+        yield* waitFor(c, "Live");
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(2);
+        expect(env.sfu.requestsTo("/tracks/new")[1]?.body).toMatchObject({
+          tracks: [{ simulcast: { preferredRid: "q" } }]
+        });
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
   it.effect("PULL-11 closing the scope closes the track", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
@@ -496,4 +648,143 @@ describe("Pull", () => {
       }).pipe(Effect.provide(env.layer));
     }
   );
+
+  it.effect("BUG-36 a pull fails when the session fails", () => {
+    const env = makeTestEnvironment({ sessionRetry: Schedule.recurs(0) });
+    return Effect.gen(function* () {
+      env.sfu.respondAlways("/sessions/new", {
+        status: 503,
+        body: { errorCode: "internal_error" }
+      });
+      const partyTracks = yield* PartyTracks;
+      const pulled = yield* partyTracks.pull(remote("camera"));
+      const failed = yield* waitFor(pulled, "Failed");
+      expect(failed.error).toMatchObject({
+        _tag: "SessionFailed",
+        error: { _tag: "ApiResponseError", status: 503 }
+      });
+      yield* advance(1_000);
+      expect(yield* pulled.state.get).toMatchObject({ _tag: "Failed" });
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect(
+    "BUG-41 a failed pull is not requested again after a reconnect",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.trackErrors.set("camera", { errorCode: "invalid_params" });
+        const partyTracks = yield* PartyTracks;
+        const pulled = yield* partyTracks.pull(remote("camera"));
+        yield* waitFor(pulled, "Failed");
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        env.peerConnections.latest().setConnectionState("failed");
+        yield* advance(1_000);
+        // A new session is made, and the failed track is not pulled there.
+        expect(env.sfu.sessions.has("session-1")).toBe(true);
+        expect(
+          env.sfu.requestsTo("/tracks/new").map((r) => r.path.split("/")[2])
+        ).toEqual(["session-0"]);
+        expect(yield* pulled.state.get).toMatchObject({ _tag: "Failed" });
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-42 closing a pull during negotiation does not wait for the response",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", "hang");
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        const pulled = yield* partyTracks
+          .pull(remote("camera"))
+          .pipe(Scope.provide(scope));
+        yield* advance(5);
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        const closing = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.forkDetach
+        );
+        // The close ends with no advance of the request time.
+        yield* advance(0);
+        expect(closing.pollUnsafe()).toBeDefined();
+        expect((yield* pulled.state.get)._tag).not.toBe("Live");
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-42 a pull interrupted after the request is sent is closed when the response arrives",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: true,
+            sessionDescription: {
+              type: "offer",
+              sdp: JSON.stringify({ receive: [{ mid: "0", kind: "video" }] })
+            },
+            tracks: [{ trackName: "camera", sessionId: "publisher", mid: "0" }]
+          },
+          holdBody: true
+        });
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        const pulled = yield* partyTracks
+          .pull(remote("camera"))
+          .pipe(Scope.provide(scope));
+        yield* advance(5);
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        const closing = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.forkDetach
+        );
+        yield* advance(0);
+        expect(closing.pollUnsafe()).toBeDefined();
+        expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(0);
+        env.sfu.releaseBody();
+        yield* advance(20);
+        expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(1);
+        expect(env.sfu.requestsTo("/tracks/close")[0]?.body).toMatchObject({
+          tracks: [{ mid: "0" }]
+        });
+        expect((yield* pulled.state.get)._tag).not.toBe("Live");
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect("BUG-45 the attempt count starts again on new metadata", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      env.sfu.respondAlways("/tracks/new", {
+        status: 503,
+        body: { errorCode: "internal_error" }
+      });
+      const partyTracks = yield* PartyTracks;
+      const source = yield* makeMetadataSource;
+      const pulled = yield* partyTracks.pull(source.stream);
+      yield* source.emit(remote("camera"));
+      yield* waitFor(pulled, "Retrying");
+      yield* advance(260);
+      expect(yield* pulled.state.get).toMatchObject({
+        _tag: "Retrying",
+        attempt: 2
+      });
+      // The publisher made a new session, so the pull starts a new cycle.
+      yield* source.emit(remote("camera", "publisher-2"));
+      const retrying = yield* eventuallyEffect(
+        Effect.map(pulled.state.get, (state) =>
+          state._tag === "Retrying" &&
+          state.metadata.sessionId === "publisher-2"
+            ? state
+            : undefined
+        ),
+        1_000
+      );
+      expect(retrying.attempt).toBe(1);
+      expect(retrying.metadata).toEqual(remote("camera", "publisher-2"));
+    }).pipe(Effect.provide(env.layer));
+  });
 });

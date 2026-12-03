@@ -189,6 +189,57 @@ describe("Mic and Camera", () => {
   );
 
   it.effect(
+    "BUG-47 a device list change does not go back to a failed preferred device",
+    () => {
+      const { media, builtIn, headset, camera, fallbackTrack, layer } = setup();
+      media.unhealthy(builtIn);
+      return Effect.gen(function* () {
+        const preferences = yield* DevicePreferences;
+        yield* preferences.setPreferred(builtIn);
+        const mic = yield* Mic.make({ fallbackTrack, broadcasting: true });
+        const tracks = yield* collect(mic.broadcastTrack);
+        yield* eventually(() => tracks.at(-1)?.label === "Headset");
+        media.setDevices([
+          camera,
+          builtIn,
+          headset,
+          makeDevice("audioinput", "USB")
+        ]);
+        yield* advance(200);
+        expect(labels(tracks)).toEqual(["fallback", "Headset"]);
+        expect(media.userMediaCalls).toHaveLength(2);
+        expect(labels(media.liveTracks())).toEqual(["Headset"]);
+      }).pipe(Effect.provide(layer));
+    }
+  );
+
+  it.effect(
+    "BUG-47 a request with no device constraint does not select a deprioritized device",
+    () => {
+      const { media, headset, fallbackTrack, layer } = setup();
+      media.devices = [{ ...makeDevice("audioinput", "", ""), groupId: "" }];
+      media.unconstrainedChoice = headset;
+      return Effect.gen(function* () {
+        const preferences = yield* DevicePreferences;
+        yield* preferences.deprioritize(headset);
+        media.hold();
+        const mic = yield* Mic.make({ fallbackTrack, broadcasting: true });
+        const tracks = yield* collect(mic.broadcastTrack);
+        yield* eventually(() => media.userMediaCalls.length === 1);
+        media.setDevices([headset]);
+        media.release();
+        yield* eventually(() => tracks.at(-1)?.label === "Headset");
+        yield* advance(200);
+        expect(yield* preferences.preferred("audioinput").get).toBeUndefined();
+        expect(
+          labels(yield* preferences.deprioritized("audioinput").get)
+        ).toEqual(["Headset"]);
+        expect(labels(tracks)).toEqual(["fallback", "Headset"]);
+      }).pipe(Effect.provide(layer));
+    }
+  );
+
+  it.effect(
     "PREF-09 BUG-28 the device that the user selects in the browser becomes the preferred device, with no second request",
     () => {
       const { media, builtIn, headset, fallbackTrack, layer } = setup();

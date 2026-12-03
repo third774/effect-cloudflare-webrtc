@@ -1,9 +1,9 @@
-import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
+import * as Hash from "effect/Hash";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as RcMap from "effect/RcMap";
@@ -14,12 +14,14 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { PeerConnectionFailed } from "../Errors";
 import { PeerConnections } from "../PeerConnections";
 import { RealtimeApi } from "../RealtimeApi";
+import { errorAction } from "./errorAction";
 import { makeNegotiator } from "./Negotiator";
 import { withMicrotaskScheduler } from "./scheduler";
 
 import type * as Scope from "effect/Scope";
 import type { ResolvedConfig } from "../Config";
 import type {
+  ApiError,
   PeerConnectionFailedReason,
   PullError,
   SessionError
@@ -70,17 +72,47 @@ export interface SessionManager {
 }
 
 /**
- * The end of one session.
+ * The end of one attempt to make a session.
  *
- * `stable` says that the session was connected for long enough. The retry
- * delay then starts again from its first value. A session that fails before
- * that counts as one more failed attempt, so that a connection that fails
- * each time does not cause a fast loop of new sessions.
+ * `StableEnd` means that the connection stayed up for `sessionStableAfter`, so
+ * the retry delay starts again from its first value. `UnstableEnd` counts as
+ * one more failed attempt, so that a connection that fails each time does not
+ * cause a fast loop of new sessions. `PermanentFailure` is an error that a new
+ * attempt cannot correct.
  */
-class SessionEnded extends Data.TaggedError("SessionEnded")<{
+type AttemptEnd = StableEnd | UnstableEnd | PermanentFailure;
+
+class StableEnd extends Data.TaggedError("StableEnd")<{
   readonly error: SessionError;
-  readonly stable: boolean;
 }> {}
+
+class UnstableEnd extends Data.TaggedError("UnstableEnd")<{
+  readonly error: SessionError;
+}> {}
+
+class PermanentFailure extends Data.TaggedError("PermanentFailure")<{
+  readonly error: SessionError;
+}> {}
+
+/**
+ * The key of a shared pull. Two pulls of the same track have the same key, so
+ * the request of the first one is used for both.
+ */
+class PullKey implements Equal.Equal {
+  constructor(readonly input: PullTrackRequest) {}
+
+  [Equal.symbol](that: Equal.Equal): boolean {
+    return (
+      that instanceof PullKey &&
+      that.input.sessionId === this.input.sessionId &&
+      that.input.trackName === this.input.trackName
+    );
+  }
+
+  [Hash.symbol](): number {
+    return Hash.string(`${this.input.sessionId}\n${this.input.trackName}`);
+  }
+}
 
 export const makeSessionManager = (
   config: ResolvedConfig
@@ -97,12 +129,23 @@ export const makeSessionManager = (
     });
     const transceivers = yield* PubSub.unbounded<TransceiverEvent>();
     const failedAttempts = yield* Ref.make(0);
+    // The session of the attempt that runs now, for the log of its end.
+    let currentSessionId: string | undefined;
 
     const setState = (next: InternalSessionState) =>
       SubscriptionRef.set(state, next);
 
+    /** The end of an attempt that failed before the session was open. */
+    const creationEnd = (error: ApiError): Effect.Effect<never, AttemptEnd> =>
+      Effect.fail(
+        errorAction(error) === "Fail"
+          ? new PermanentFailure({ error })
+          : new UnstableEnd({ error })
+      );
+
     /** Runs one session. It ends only with a failure. */
     const oneSession = Effect.gen(function* () {
+      currentSessionId = undefined;
       const [auth, iceServers] = yield* Effect.all(
         [
           api.newSession,
@@ -112,6 +155,9 @@ export const makeSessionManager = (
         ],
         { concurrency: "unbounded" }
       );
+      currentSessionId = auth.sessionId;
+      yield* Effect.annotateLogsScoped({ sessionId: auth.sessionId });
+      yield* Effect.annotateCurrentSpan({ sessionId: auth.sessionId });
       const scope = yield* Effect.scope;
       const peerConnection = yield* peerConnections.make({
         iceServers: [...iceServers],
@@ -132,24 +178,8 @@ export const makeSessionManager = (
 
       // The key of a pull is the track. The first pull of a key supplies the
       // request, which also has the first simulcast layer.
-      const pullKey = (input: PullTrackRequest) =>
-        `${input.sessionId}\n${input.trackName}`;
-      const pullInputs = new Map<string, PullTrackRequest>();
       const pulls = yield* RcMap.make({
-        lookup: (key: string) =>
-          Effect.gen(function* () {
-            const input = pullInputs.get(key);
-            pullInputs.delete(key);
-            if (input === undefined) {
-              return yield* Effect.die(`No pull request for ${key}`);
-            }
-            // The acquire step cannot be interrupted: a track that the SFU
-            // gives is always closed again.
-            return yield* Effect.acquireRelease(
-              negotiator.pull(input),
-              (result) => negotiator.close(result.mid)
-            );
-          })
+        lookup: (key: PullKey) => negotiator.pull(key.input)
       });
 
       const session: ActiveSession = {
@@ -157,12 +187,7 @@ export const makeSessionManager = (
         peerConnection,
         fail,
         negotiator,
-        pull: (input) =>
-          Effect.suspend(() => {
-            const key = pullKey(input);
-            pullInputs.set(key, input);
-            return RcMap.get(pulls, key);
-          })
+        pull: (input) => RcMap.get(pulls, new PullKey(input))
       };
 
       // The listeners are added synchronously, so that no event is lost.
@@ -184,16 +209,27 @@ export const makeSessionManager = (
       yield* listen("connectionstatechange", "connection");
       yield* listen("iceconnectionstatechange", "ice");
 
-      const connectedAt = yield* Ref.make<number | undefined>(undefined);
+      // The connection stayed connected for `sessionStableAfter` one time.
+      // A later short period does not take this back.
+      const stable = yield* Ref.make(false);
+      // One connected period. A break in the connection starts a new period.
+      let stableTimer: Fiber.Fiber<void> | undefined;
+
       const failWith = (reason: PeerConnectionFailedReason) =>
         fail(new PeerConnectionFailed({ reason }));
 
       const onConnectionState = Effect.gen(function* () {
         const { connectionState } = peerConnection;
         yield* setState({ _tag: "Open", session, connectionState });
+        if (stableTimer !== undefined) {
+          yield* Fiber.interrupt(stableTimer);
+          stableTimer = undefined;
+        }
         if (connectionState === "connected") {
-          const now = yield* Clock.currentTimeMillis;
-          yield* Ref.update(connectedAt, (previous) => previous ?? now);
+          stableTimer = yield* Effect.sleep(config.sessionStableAfter).pipe(
+            Effect.andThen(Ref.set(stable, true)),
+            Effect.forkScoped
+          );
         }
         if (connectionState === "failed") yield* failWith("connection-failed");
         if (connectionState === "closed") yield* failWith("connection-closed");
@@ -232,35 +268,33 @@ export const makeSessionManager = (
         session,
         connectionState: peerConnection.connectionState
       });
-      yield* Effect.logInfo("The session is open").pipe(
-        Effect.annotateLogs({ sessionId: auth.sessionId })
-      );
+      yield* Effect.logInfo("The session is open");
 
       return yield* Deferred.await(failed).pipe(
         Effect.catch((error) =>
-          Effect.gen(function* () {
-            const since = yield* Ref.get(connectedAt);
-            const now = yield* Clock.currentTimeMillis;
-            return yield* new SessionEnded({
-              error,
-              stable:
-                since !== undefined &&
-                now - since >= Duration.toMillis(config.sessionStableAfter)
-            });
-          })
+          Ref.get(stable).pipe(
+            Effect.flatMap((wasStable) =>
+              Effect.fail<AttemptEnd>(
+                wasStable
+                  ? new StableEnd({ error })
+                  : new UnstableEnd({ error })
+              )
+            )
+          )
         )
       );
     }).pipe(
+      // A session that cannot be made ends in the same way. An error that the
+      // error table says to fail is not tried again.
       Effect.catchTags({
-        ApiTransportError: (error) =>
-          new SessionEnded({ error, stable: false }),
-        ApiResponseError: (error) => new SessionEnded({ error, stable: false }),
-        ApiInvalidResponse: (error) =>
-          new SessionEnded({ error, stable: false }),
-        ApiAuthRedirect: (error) => new SessionEnded({ error, stable: false })
+        ApiTransportError: creationEnd,
+        ApiResponseError: creationEnd,
+        ApiInvalidResponse: creationEnd,
+        ApiAuthRedirect: creationEnd
       }),
       // The peer connection closes here, before the next attempt.
-      Effect.scoped
+      Effect.scoped,
+      Effect.withSpan("partytracks.session")
     );
 
     const attempt = Effect.gen(function* () {
@@ -270,35 +304,51 @@ export const makeSessionManager = (
       }
       return yield* oneSession;
     }).pipe(
-      Effect.tapError(({ error, stable }) =>
+      Effect.tapError((ended) =>
         Effect.gen(function* () {
-          const attempts = stable
-            ? 1
-            : yield* Ref.updateAndGet(failedAttempts, (n) => n + 1);
+          const attempts =
+            ended._tag === "StableEnd"
+              ? 1
+              : yield* Ref.updateAndGet(failedAttempts, (n) => n + 1);
           yield* Ref.set(failedAttempts, attempts);
           yield* Effect.logWarning(
-            `The session ended: ${error._tag}${
-              "step" in error ? ` at ${error.step}: ${String(error.cause)}` : ""
+            `The session ended: ${ended.error._tag}${
+              "step" in ended.error
+                ? ` at ${ended.error.step}: ${String(ended.error.cause)}`
+                : ""
             }`,
-            error
+            ended.error
+          ).pipe(
+            Effect.annotateLogs(
+              currentSessionId === undefined
+                ? {}
+                : { sessionId: currentSessionId }
+            )
           );
-          yield* setState({ _tag: "Reconnecting", error, attempt: attempts });
+          yield* setState(
+            ended._tag === "PermanentFailure"
+              ? { _tag: "Failed", error: ended.error }
+              : { _tag: "Reconnecting", error: ended.error, attempt: attempts }
+          );
         })
       )
     );
 
     // A stable session that ends starts the retry policy again from its
-    // first delay. If the policy ends, the session stays failed.
+    // first delay. A failure that the policy does not retry ends the
+    // supervisor, and the session stays failed until the last use releases
+    // the `RcRef`.
     const supervise = attempt.pipe(
       Effect.retry({
         schedule: config.sessionRetry,
-        while: (ended) => !ended.stable
+        while: (ended) => ended._tag === "UnstableEnd"
       }),
-      Effect.catch((ended) =>
-        ended.stable ? Effect.void : Effect.fail(ended.error)
-      ),
+      Effect.catchTag("StableEnd", () => Effect.void),
       Effect.forever,
-      Effect.catch((error) => setState({ _tag: "Failed", error })),
+      Effect.catchTag("UnstableEnd", ({ error }) =>
+        setState({ _tag: "Failed", error })
+      ),
+      Effect.catchTag("PermanentFailure", () => Effect.void),
       Effect.andThen(Effect.never)
     );
 

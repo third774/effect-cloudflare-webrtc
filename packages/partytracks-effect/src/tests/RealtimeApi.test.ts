@@ -262,6 +262,38 @@ describe("RealtimeApi", () => {
     )
   );
 
+  it.effect("BUG-34 a response body that does not end times out", () =>
+    withApi((api, sfu) =>
+      Effect.gen(function* () {
+        sfu.respondOnce("/sessions/new", "hang-body");
+        const fiber = yield* Effect.forkChild(Effect.flip(api.newSession));
+        yield* TestClock.adjust("5 seconds");
+        const error = yield* Fiber.join(fiber);
+        expect(error).toMatchObject({
+          _tag: "ApiTransportError",
+          cause: "The request timed out"
+        });
+      })
+    )
+  );
+
+  it.effect("BUG-34 a slow body inside the time limit succeeds", () =>
+    withApi((api, sfu) =>
+      Effect.gen(function* () {
+        sfu.respondOnce("/sessions/new", {
+          status: 200,
+          body: { sessionId: "session-slow" },
+          holdBody: true
+        });
+        const fiber = yield* Effect.forkChild(api.newSession);
+        yield* TestClock.adjust("4 seconds");
+        sfu.releaseBody();
+        const created = yield* Fiber.join(fiber);
+        expect(created.sessionId).toBe("session-slow");
+      })
+    )
+  );
+
   it.effect("Q-16a the session token is sent in a header", () =>
     withApi((api, sfu) =>
       Effect.gen(function* () {

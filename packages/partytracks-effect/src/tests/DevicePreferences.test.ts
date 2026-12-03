@@ -111,6 +111,30 @@ describe("DevicePreferences", () => {
       }).pipe(Effect.provide(DevicePreferences.layerMemory))
   );
 
+  it.effect("BUG-47 selecting a failed device again makes it first", () =>
+    Effect.gen(function* () {
+      const preferences = yield* DevicePreferences;
+      yield* preferences.setPreferred(builtIn);
+      yield* preferences.deprioritize(builtIn);
+      const priority = Effect.gen(function* () {
+        return sortByPriority(
+          [builtIn, headset],
+          yield* preferences.preferred("audioinput").get,
+          yield* preferences.deprioritized("audioinput").get
+        );
+      });
+      expect(labels(yield* priority)).toEqual([
+        "Headset",
+        "Built-in Microphone"
+      ]);
+      yield* preferences.setPreferred(builtIn);
+      expect(labels(yield* priority)).toEqual([
+        "Built-in Microphone",
+        "Headset"
+      ]);
+    }).pipe(Effect.provide(DevicePreferences.layerMemory))
+  );
+
   it.effect(
     "PREF-06 a change is seen by a different instance on the same storage",
     () => {
@@ -176,6 +200,16 @@ describe("sortByPriority", () => {
     expect(
       labels(
         sortByPriority([builtIn, headset, usb], undefined, [reference(builtIn)])
+      )
+    ).toEqual(["Headset", "USB Microphone", "Built-in Microphone"]);
+  });
+
+  it("BUG-47 a preferred device that failed is ranked after the other devices", () => {
+    expect(
+      labels(
+        sortByPriority([builtIn, headset, usb], reference(builtIn), [
+          reference(builtIn)
+        ])
       )
     ).toEqual(["Headset", "USB Microphone", "Built-in Microphone"]);
   });

@@ -1,21 +1,23 @@
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { resolveConfig } from "./Config";
 import { DevicePreferences } from "./DevicePreferences";
-import { SenderError } from "./Errors";
+import { SenderError, SessionFailed } from "./Errors";
 import { MediaDevices } from "./MediaDevices";
 import { PeerConnections } from "./PeerConnections";
 import { RealtimeApi } from "./RealtimeApi";
-import { fromSubscriptionRef, map } from "./Subscribable";
+import { fromSubscriptionRef, latestChanges, map } from "./Subscribable";
 import { trackMetadataEquals } from "./TrackMetadata";
 import { errorAction } from "./internal/errorAction";
 import { makeSessionManager } from "./internal/Session";
@@ -59,8 +61,14 @@ export type SessionState =
   /** The retry policy of the session ended. No new session is made. */
   | { readonly _tag: "Failed"; readonly error: SessionError };
 
+/** The session as a push or a pull sees it: none, open, or failed. */
+type SessionSlot =
+  | { readonly _tag: "NoSession" }
+  | { readonly _tag: "Open"; readonly session: ActiveSession }
+  | { readonly _tag: "Failed"; readonly error: SessionError };
+
 export interface PushOptions {
-  /** Used when the transceiver is added. Change it with `setSendEncodings`. */
+  /** Used when the transceiver is added. A later value is applied with `setSendEncodings`. */
   readonly sendEncodings?: ReadonlyArray<RTCRtpEncodingParameters>;
   /** Default: a random UUID. */
   readonly trackName?: string;
@@ -91,8 +99,11 @@ export type PushState<E = never> =
       readonly error: PushError;
       readonly attempt: number;
     }
-  /** The source failed, or no more attempts are made. The track is closed. */
-  | { readonly _tag: "Failed"; readonly error: E | PushError };
+  /**
+   * The source failed, the session failed, or no more attempts are made. The
+   * track is closed.
+   */
+  | { readonly _tag: "Failed"; readonly error: E | PushError | SessionFailed };
 
 export interface PushedTrack<E = never> {
   /** Stable for the life of the handle, also across reconnects. */
@@ -103,14 +114,21 @@ export interface PushedTrack<E = never> {
    * each reconnect. Send it to the parties that pull the track.
    */
   readonly metadata: Stream.Stream<TrackMetadata>;
-  /** Applies new encodings to the sender. They are also used after a reconnect. */
+  /**
+   * Applies new encodings to the sender. A value that is set during a
+   * negotiation is applied when the transceiver is ready. The value is also
+   * used after a reconnect.
+   */
   readonly setSendEncodings: (
     encodings: ReadonlyArray<RTCRtpEncodingParameters>
   ) => Effect.Effect<void, SenderError>;
 }
 
 export interface PullOptions {
-  /** The first simulcast layer. Change it with `setPreferredRid`. */
+  /**
+   * The first simulcast layer. The first pull of a track supplies it. Change
+   * it with `setPreferredRid`.
+   */
   readonly preferredRid?: string;
 }
 
@@ -130,8 +148,11 @@ export type PullState<E = never> =
       readonly error: PullError;
       readonly attempt: number;
     }
-  /** The metadata stream failed, or no more attempts are made. */
-  | { readonly _tag: "Failed"; readonly error: E | PullError };
+  /**
+   * The metadata stream failed, the session failed, or no more attempts are
+   * made.
+   */
+  | { readonly _tag: "Failed"; readonly error: E | PullError | SessionFailed };
 
 export interface PulledTrack<E = never> {
   readonly state: Subscribable<PullState<E>>;
@@ -141,8 +162,10 @@ export interface PulledTrack<E = never> {
    */
   readonly track: Stream.Stream<MediaStreamTrack>;
   /**
-   * Changes the simulcast layer. No new track is made. The value is also
-   * used when the track is pulled again.
+   * Changes the simulcast layer of the track. No new track is made. A value
+   * that is set during a negotiation is sent when the track is live. The
+   * value belongs to the track, so a call on any pull of the track sets it,
+   * and it is also used when the track is pulled again.
    */
   readonly setPreferredRid: (
     rid: string
@@ -224,6 +247,13 @@ const publicSessionState = (state: InternalSessionState): SessionState =>
       }
     : state;
 
+/**
+ * The poll interval of `waitForSentData` grows to this maximum. PUSH-06 says
+ * that the metadata is given within 100 ms after the track starts to send
+ * data.
+ */
+const maxDataPollIntervalMillis = 100;
+
 function hasSentData(report: RTCStatsReport): boolean {
   let sent = false;
   report.forEach((stat: unknown) => {
@@ -248,16 +278,80 @@ const make = (config?: PartyTracksConfig) =>
     const api = yield* RealtimeApi;
     const manager = yield* makeSessionManager(resolved);
 
-    /** The open session, or none. It changes only when the session changes. */
-    const openSession: Stream.Stream<Option.Option<ActiveSession>> =
-      SubscriptionRef.changes(manager.state).pipe(
-        Stream.map((state) =>
-          state._tag === "Open" ? Option.some(state.session) : Option.none()
-        ),
-        Stream.changesWith(
-          (a, b) => Option.getOrUndefined(a) === Option.getOrUndefined(b)
-        )
+    /** The preferred RID of one track, and the number of pulls that use it. */
+    type RidEntry = {
+      readonly rid: string | undefined;
+      readonly pulls: number;
+    };
+
+    /**
+     * The preferred RID of each pulled track, shared by the pulls of the
+     * track. The value is removed when the last pull of the track closes.
+     */
+    const sharedRids = yield* Ref.make(new Map<string, RidEntry>());
+
+    const ridKey = (target: TrackMetadata) =>
+      `${target.sessionId}\n${target.trackName}`;
+
+    /** Uses the value of the track, or sets it when the track is new. */
+    const acquireRid = (key: string, initial: string | undefined) =>
+      Ref.modify(
+        sharedRids,
+        (map): readonly [string | undefined, Map<string, RidEntry>] => {
+          const existing = map.get(key);
+          const next = new Map(map);
+          if (existing === undefined) {
+            next.set(key, { rid: initial, pulls: 1 });
+            return [initial, next];
+          }
+          next.set(key, { rid: existing.rid, pulls: existing.pulls + 1 });
+          return [existing.rid, next];
+        }
       );
+
+    const releaseRid = (key: string) =>
+      Ref.update(sharedRids, (map) => {
+        const existing = map.get(key);
+        if (existing === undefined) return map;
+        const next = new Map(map);
+        if (existing.pulls <= 1) next.delete(key);
+        else next.set(key, { rid: existing.rid, pulls: existing.pulls - 1 });
+        return next;
+      });
+
+    const readRid = (key: string) =>
+      Ref.get(sharedRids).pipe(Effect.map((map) => map.get(key)?.rid));
+
+    const writeRid = (key: string, rid: string) =>
+      Ref.update(sharedRids, (map) => {
+        const existing = map.get(key);
+        if (existing === undefined) return map;
+        const next = new Map(map);
+        next.set(key, { rid, pulls: existing.pulls });
+        return next;
+      });
+
+    /**
+     * The session for the pushes and pulls. It changes only when the session
+     * changes, or when the session fails for good.
+     */
+    const openSession: Stream.Stream<SessionSlot> = latestChanges(
+      manager.state
+    ).pipe(
+      Stream.map(
+        (state): SessionSlot =>
+          state._tag === "Open"
+            ? { _tag: "Open", session: state.session }
+            : state._tag === "Failed"
+              ? { _tag: "Failed", error: state.error }
+              : { _tag: "NoSession" }
+      ),
+      Stream.changesWith((a, b) =>
+        a._tag === "Open"
+          ? b._tag === "Open" && a.session === b.session
+          : a._tag === b._tag
+      )
+    );
 
     /**
      * The transceiver sends data. Metadata is given to other parties only
@@ -276,7 +370,7 @@ const make = (config?: PartyTracksConfig) =>
           );
           if (sent) return;
           yield* Effect.sleep(Duration.millis(delay));
-          delay = Math.min(delay * 1.1, 500);
+          delay = Math.min(delay * 1.1, maxDataPollIntervalMillis);
         }
       });
 
@@ -294,12 +388,13 @@ const make = (config?: PartyTracksConfig) =>
           Option.none<MediaStreamTrack>()
         );
         const encodings = yield* Ref.make(options.sendEncodings ?? []);
+        const encodingsLock = yield* Semaphore.make(1);
         const published = yield* Ref.make(Option.none<RTCRtpTransceiver>());
         const attempts = yield* Ref.make(0);
         const setState = (next: PushState<E>) =>
           SubscriptionRef.set(state, next);
 
-        const tracks = SubscriptionRef.changes(latestTrack).pipe(
+        const tracks = latestChanges(latestTrack).pipe(
           Stream.filter(Option.isSome),
           Stream.map((track) => track.value)
         );
@@ -320,23 +415,66 @@ const make = (config?: PartyTracksConfig) =>
                 )
               );
 
+        const applyEncodings = (
+          transceiver: RTCRtpTransceiver,
+          next: ReadonlyArray<RTCRtpEncodingParameters>
+        ) =>
+          Effect.tryPromise({
+            try: () =>
+              transceiver.sender.setParameters({
+                ...transceiver.sender.getParameters(),
+                encodings: [...next]
+              }),
+            catch: (cause) =>
+              new SenderError({ operation: "setParameters", cause })
+          });
+
         const publishOnce = (session: ActiveSession, first: MediaStreamTrack) =>
           Effect.gen(function* () {
+            yield* Effect.annotateCurrentSpan({
+              sessionId: session.auth.sessionId,
+              trackName
+            });
             yield* setState({ _tag: "Negotiating" });
             const current = yield* SubscriptionRef.get(latestTrack);
-            // The acquire step cannot be interrupted: a track that is
-            // published is always closed again.
-            const { transceiver } = yield* Effect.acquireRelease(
-              session.negotiator.push({
-                trackName,
-                track: Option.getOrElse(current, () => first),
-                sendEncodings: yield* Ref.get(encodings)
-              }),
-              ({ mid }) => session.negotiator.close(mid)
-            );
-            yield* Effect.acquireRelease(
-              Ref.set(published, Option.some(transceiver)),
-              () => Ref.set(published, Option.none())
+            const sentEncodings = yield* Ref.get(encodings);
+            const { transceiver, mid } = yield* session.negotiator.push({
+              trackName,
+              track: Option.getOrElse(current, () => first),
+              sendEncodings: sentEncodings,
+              onRetry: (error, attempt) =>
+                Ref.set(attempts, attempt).pipe(
+                  Effect.andThen(
+                    setState({ _tag: "Retrying", error, attempt })
+                  ),
+                  Effect.andThen(
+                    Effect.logInfo("The push is tried again", error).pipe(
+                      Effect.annotateLogs({ trackName })
+                    )
+                  )
+                )
+            });
+            yield* Effect.annotateCurrentSpan({ mid });
+            yield* encodingsLock.withPermit(
+              Effect.gen(function* () {
+                yield* Effect.acquireRelease(
+                  Ref.set(published, Option.some(transceiver)),
+                  () => Ref.set(published, Option.none())
+                );
+                // A setter that came during the negotiation stored a value
+                // that no sender had yet.
+                const newest = yield* Ref.get(encodings);
+                if (!Equal.equals(newest, sentEncodings)) {
+                  yield* applyEncodings(transceiver, newest).pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning(
+                        "The encodings were not applied",
+                        error
+                      ).pipe(Effect.annotateLogs({ trackName }))
+                    )
+                  );
+                }
+              })
             );
             // The sender follows the source from here. No renegotiation.
             yield* tracks.pipe(
@@ -356,49 +494,89 @@ const make = (config?: PartyTracksConfig) =>
               }
             });
             return yield* Effect.never;
-          }).pipe(Effect.scoped);
+          }).pipe(
+            Effect.annotateLogs({
+              sessionId: session.auth.sessionId,
+              trackName
+            }),
+            Effect.scoped,
+            Effect.withSpan("partytracks.push")
+          );
 
-        const publishOn = (session: ActiveSession) =>
+        const publishOn = (session: ActiveSession): Effect.Effect<boolean> =>
           Effect.gen(function* () {
+            yield* Ref.set(attempts, 0);
             const first = yield* Stream.runHead(tracks);
-            if (Option.isNone(first)) return;
-            yield* publishOnce(session, first.value).pipe(
+            if (Option.isNone(first)) return false;
+            return yield* publishOnce(session, first.value).pipe(
               Effect.tapError((error) =>
-                errorAction(error) === "Retry"
+                error._tag === "TrackError" && errorAction(error) === "Retry"
                   ? Ref.updateAndGet(attempts, (n) => n + 1).pipe(
                       Effect.flatMap((attempt) =>
-                        setState({ _tag: "Retrying", error, attempt })
+                        setState({ _tag: "Retrying", error, attempt }).pipe(
+                          Effect.andThen(
+                            Effect.logInfo(
+                              "The push is tried again",
+                              error
+                            ).pipe(
+                              Effect.annotateLogs({
+                                sessionId: session.auth.sessionId,
+                                trackName
+                              })
+                            )
+                          )
+                        )
                       )
                     )
                   : Effect.void
               ),
+              // The exchange of a push retries inside the batch. Only a track
+              // that the SFU refused is tried again here.
               Effect.retry({
                 schedule: resolved.trackRetry,
-                while: (error) => errorAction(error) === "Retry"
+                while: (error) =>
+                  error._tag === "TrackError" && errorAction(error) === "Retry"
               }),
               Effect.catch((error) =>
                 // When the session is replaced, the push starts again there.
                 errorAction(error) === "ReplaceSession"
-                  ? setState({ _tag: "WaitingForSession" })
-                  : setState({ _tag: "Failed", error })
+                  ? setState({ _tag: "WaitingForSession" }).pipe(
+                      Effect.as(false)
+                    )
+                  : setState({ _tag: "Failed", error }).pipe(Effect.as(true))
               )
             );
           });
 
-        const waiting = Effect.gen(function* () {
-          const track = yield* SubscriptionRef.get(latestTrack);
-          yield* setState({
-            _tag: Option.isSome(track) ? "WaitingForSession" : "WaitingForTrack"
-          });
-        });
+        /** The state of a push that waits for a session, as its track changes. */
+        const waiting: Stream.Stream<boolean> = SubscriptionRef.changes(
+          latestTrack
+        ).pipe(
+          Stream.map(
+            (track): PushState<E> =>
+              Option.isSome(track)
+                ? { _tag: "WaitingForSession" }
+                : { _tag: "WaitingForTrack" }
+          ),
+          Stream.changesWith((a, b) => a._tag === b._tag),
+          Stream.mapEffect((next) => setState(next).pipe(Effect.as(false)))
+        );
 
         const publisher = yield* openSession.pipe(
-          Stream.switchMap(
-            Option.match({
-              onNone: () => Stream.fromEffect(waiting),
-              onSome: (session) => Stream.fromEffect(publishOn(session))
-            })
+          Stream.switchMap((slot) =>
+            slot._tag === "Open"
+              ? Stream.fromEffect(publishOn(slot.session))
+              : slot._tag === "Failed"
+                ? Stream.fromEffect(
+                    setState({
+                      _tag: "Failed",
+                      error: new SessionFailed({ error: slot.error })
+                    }).pipe(Effect.as(true))
+                  )
+                : waiting
           ),
+          // A `Failed` state is final for the track.
+          Stream.takeUntil((stopped) => stopped),
           Stream.runDrain,
           withMicrotaskScheduler,
           Effect.forkScoped
@@ -421,26 +599,19 @@ const make = (config?: PartyTracksConfig) =>
         return {
           trackName,
           state: fromSubscriptionRef(state),
-          metadata: SubscriptionRef.changes(state).pipe(
+          metadata: latestChanges(state).pipe(
             Stream.filter((s) => s._tag === "Published"),
             Stream.map((s) => s.metadata)
           ),
           setSendEncodings: (next) =>
-            Effect.gen(function* () {
-              yield* Ref.set(encodings, next);
-              const transceiver = yield* Ref.get(published);
-              if (Option.isNone(transceiver)) return;
-              const { sender } = transceiver.value;
-              yield* Effect.tryPromise({
-                try: () =>
-                  sender.setParameters({
-                    ...sender.getParameters(),
-                    encodings: [...next]
-                  }),
-                catch: (cause) =>
-                  new SenderError({ operation: "setParameters", cause })
-              });
-            })
+            encodingsLock.withPermit(
+              Effect.gen(function* () {
+                yield* Ref.set(encodings, next);
+                const transceiver = yield* Ref.get(published);
+                if (Option.isNone(transceiver)) return;
+                yield* applyEncodings(transceiver.value, next);
+              })
+            )
         };
       });
 
@@ -456,7 +627,9 @@ const make = (config?: PartyTracksConfig) =>
         const latestMetadata = yield* SubscriptionRef.make(
           Option.none<TrackMetadata>()
         );
-        const preferredRid = yield* Ref.make(options.preferredRid);
+        const pendingRid = yield* Ref.make(options.preferredRid);
+        const currentRidKey = yield* Ref.make(Option.none<string>());
+        const ridLock = yield* Semaphore.make(1);
         const live = yield* Ref.make(
           Option.none<{
             readonly session: ActiveSession;
@@ -468,17 +641,77 @@ const make = (config?: PartyTracksConfig) =>
         const setState = (next: PullState<E>) =>
           SubscriptionRef.set(state, next);
 
+        /**
+         * Uses the RID of the target. It sets the RID when this pull is the
+         * first one of the track.
+         */
+        const useRid = (target: TrackMetadata) =>
+          Effect.gen(function* () {
+            const key = ridKey(target);
+            const current = yield* Ref.get(currentRidKey);
+            if (Option.isSome(current) && current.value === key) return;
+            yield* acquireRid(key, yield* Ref.get(pendingRid));
+            yield* Ref.set(currentRidKey, Option.some(key));
+            if (Option.isSome(current)) yield* releaseRid(current.value);
+          });
+
+        // The RID is removed when the last pull of the track closes.
+        yield* Effect.addFinalizer(() =>
+          Ref.get(currentRidKey).pipe(
+            Effect.flatMap((current) =>
+              Option.isSome(current) ? releaseRid(current.value) : Effect.void
+            )
+          )
+        );
+
         const pullOnce = (session: ActiveSession, target: TrackMetadata) =>
           Effect.gen(function* () {
+            yield* Effect.annotateCurrentSpan({
+              sessionId: target.sessionId,
+              trackName: target.trackName
+            });
             yield* setState({ _tag: "Negotiating", metadata: target });
+            yield* ridLock.withPermit(useRid(target));
+            const key = ridKey(target);
+            const sentRid = yield* readRid(key);
             const { mid, track, transceiver } = yield* session.pull({
               sessionId: target.sessionId,
               trackName: target.trackName,
-              preferredRid: yield* Ref.get(preferredRid)
+              preferredRid: sentRid
             });
-            yield* Effect.acquireRelease(
-              Ref.set(live, Option.some({ session, metadata: target, mid })),
-              () => Ref.set(live, Option.none())
+            yield* Effect.annotateCurrentSpan({ mid });
+            yield* ridLock.withPermit(
+              Effect.gen(function* () {
+                yield* Effect.acquireRelease(
+                  Ref.set(
+                    live,
+                    Option.some({ session, metadata: target, mid })
+                  ),
+                  () => Ref.set(live, Option.none())
+                );
+                // A setter that came during the negotiation changed the
+                // shared value that the request did not have.
+                const newest = yield* readRid(key);
+                if (newest !== sentRid) {
+                  yield* session.negotiator
+                    .update({
+                      sessionId: target.sessionId,
+                      trackName: target.trackName,
+                      preferredRid: newest,
+                      mid
+                    })
+                    .pipe(
+                      Effect.catch((error) =>
+                        Effect.logWarning(
+                          "The simulcast layer was not applied",
+                          error
+                        ).pipe(
+                          Effect.annotateLogs({ trackName: target.trackName })
+                        )
+                      )
+                    );
+                }
+              })
             );
             yield* Ref.set(attempts, 0);
             yield* setState({
@@ -488,52 +721,94 @@ const make = (config?: PartyTracksConfig) =>
               transceiver
             });
             return yield* Effect.never;
-          }).pipe(Effect.scoped);
-
-        const pullOn = (session: ActiveSession, target: TrackMetadata) =>
-          pullOnce(session, target).pipe(
-            Effect.tapError((error) =>
-              errorAction(error) === "Retry"
-                ? Ref.updateAndGet(attempts, (n) => n + 1).pipe(
-                    Effect.flatMap((attempt) =>
-                      setState({
-                        _tag: "Retrying",
-                        metadata: target,
-                        error,
-                        attempt
-                      })
-                    )
-                  )
-                : Effect.void
-            ),
-            Effect.retry({
-              schedule: resolved.trackRetry,
-              while: (error) => errorAction(error) === "Retry"
+          }).pipe(
+            Effect.annotateLogs({
+              sessionId: target.sessionId,
+              trackName: target.trackName
             }),
-            Effect.catch((error) =>
-              // When the session is replaced, the pull starts again there.
-              errorAction(error) === "ReplaceSession"
-                ? setState({ _tag: "WaitingForSession", metadata: target })
-                : setState({ _tag: "Failed", error })
-            )
+            Effect.scoped,
+            Effect.withSpan("partytracks.pull")
           );
 
-        const targets = SubscriptionRef.changes(latestMetadata).pipe(
-          Stream.filter(Option.isSome),
-          Stream.map((target) => target.value),
-          Stream.changesWith(trackMetadataEquals)
+        const pullOn = (
+          session: ActiveSession,
+          target: TrackMetadata
+        ): Effect.Effect<boolean> =>
+          Effect.gen(function* () {
+            yield* Ref.set(attempts, 0);
+            return yield* pullOnce(session, target).pipe(
+              Effect.tapError((error) =>
+                errorAction(error) === "Retry"
+                  ? Ref.updateAndGet(attempts, (n) => n + 1).pipe(
+                      Effect.flatMap((attempt) =>
+                        setState({
+                          _tag: "Retrying",
+                          metadata: target,
+                          error,
+                          attempt
+                        }).pipe(
+                          Effect.andThen(
+                            Effect.logInfo(
+                              "The pull is tried again",
+                              error
+                            ).pipe(
+                              Effect.annotateLogs({
+                                sessionId: target.sessionId,
+                                trackName: target.trackName
+                              })
+                            )
+                          )
+                        )
+                      )
+                    )
+                  : Effect.void
+              ),
+              Effect.retry({
+                schedule: resolved.trackRetry,
+                while: (error) => errorAction(error) === "Retry"
+              }),
+              Effect.catch((error) =>
+                // When the session is replaced, the pull starts again there.
+                errorAction(error) === "ReplaceSession"
+                  ? setState({
+                      _tag: "WaitingForSession",
+                      metadata: target
+                    }).pipe(Effect.as(false))
+                  : setState({ _tag: "Failed", error }).pipe(Effect.as(true))
+              )
+            );
+          });
+
+        const targets = latestChanges(latestMetadata).pipe(
+          Stream.changesWith((a, b) =>
+            Option.isNone(a) || Option.isNone(b)
+              ? a._tag === b._tag
+              : trackMetadataEquals(a.value, b.value)
+          )
         );
 
         const puller = yield* Stream.zipLatest(openSession, targets).pipe(
-          Stream.switchMap(([session, target]) =>
-            Stream.fromEffect(
-              Option.match(session, {
-                onNone: () =>
-                  setState({ _tag: "WaitingForSession", metadata: target }),
-                onSome: (open) => pullOn(open, target)
-              })
-            )
+          Stream.switchMap(([slot, target]) =>
+            slot._tag === "Failed"
+              ? Stream.fromEffect(
+                  setState({
+                    _tag: "Failed",
+                    error: new SessionFailed({ error: slot.error })
+                  }).pipe(Effect.as(true))
+                )
+              : slot._tag === "Open" && Option.isSome(target)
+                ? Stream.fromEffect(pullOn(slot.session, target.value))
+                : Stream.fromEffect(
+                    Option.isSome(target)
+                      ? setState({
+                          _tag: "WaitingForSession",
+                          metadata: target.value
+                        }).pipe(Effect.as(false))
+                      : Effect.succeed(false)
+                  )
           ),
+          // A `Failed` state is final for the track.
+          Stream.takeUntil((stopped) => stopped),
           Stream.runDrain,
           withMicrotaskScheduler,
           Effect.forkScoped
@@ -557,23 +832,27 @@ const make = (config?: PartyTracksConfig) =>
 
         return {
           state: fromSubscriptionRef(state),
-          track: SubscriptionRef.changes(state).pipe(
+          track: latestChanges(state).pipe(
             Stream.filter((s) => s._tag === "Live"),
             Stream.map((s) => s.track)
           ),
           setPreferredRid: (rid) =>
-            Effect.gen(function* () {
-              yield* Ref.set(preferredRid, rid);
-              const current = yield* Ref.get(live);
-              if (Option.isNone(current)) return;
-              const { session, metadata: target, mid } = current.value;
-              yield* session.negotiator.update({
-                sessionId: target.sessionId,
-                trackName: target.trackName,
-                preferredRid: rid,
-                mid
-              });
-            })
+            ridLock.withPermit(
+              Effect.gen(function* () {
+                yield* Ref.set(pendingRid, rid);
+                const key = yield* Ref.get(currentRidKey);
+                if (Option.isSome(key)) yield* writeRid(key.value, rid);
+                const current = yield* Ref.get(live);
+                if (Option.isNone(current)) return;
+                const { session, metadata: target, mid } = current.value;
+                yield* session.negotiator.update({
+                  sessionId: target.sessionId,
+                  trackName: target.trackName,
+                  preferredRid: rid,
+                  mid
+                });
+              })
+            )
         };
       });
 
@@ -597,14 +876,20 @@ const make = (config?: PartyTracksConfig) =>
 export const pushStream = <E = never, R = never>(
   source: Stream.Stream<MediaStreamTrack, E, R>,
   options?: PushOptions
-): Stream.Stream<TrackMetadata, E | PushError, R | PartyTracks> =>
+): Stream.Stream<
+  TrackMetadata,
+  E | PushError | SessionFailed,
+  R | PartyTracks
+> =>
   Stream.unwrap(
     Effect.gen(function* () {
       const partyTracks = yield* PartyTracks;
       const pushed = yield* partyTracks.push(source, options);
       return pushed.state.changes.pipe(
         Stream.flatMap(
-          (state): Stream.Stream<TrackMetadata, E | PushError> =>
+          (
+            state
+          ): Stream.Stream<TrackMetadata, E | PushError | SessionFailed> =>
             state._tag === "Published"
               ? Stream.succeed(state.metadata)
               : state._tag === "Failed"
@@ -625,14 +910,20 @@ export const pushStream = <E = never, R = never>(
 export const pullStream = <E = never, R = never>(
   metadata: TrackMetadata | Stream.Stream<TrackMetadata, E, R>,
   options?: PullOptions
-): Stream.Stream<MediaStreamTrack, E | PullError, R | PartyTracks> =>
+): Stream.Stream<
+  MediaStreamTrack,
+  E | PullError | SessionFailed,
+  R | PartyTracks
+> =>
   Stream.unwrap(
     Effect.gen(function* () {
       const partyTracks = yield* PartyTracks;
       const pulled = yield* partyTracks.pull(metadata, options);
       return pulled.state.changes.pipe(
         Stream.flatMap(
-          (state): Stream.Stream<MediaStreamTrack, E | PullError> =>
+          (
+            state
+          ): Stream.Stream<MediaStreamTrack, E | PullError | SessionFailed> =>
             state._tag === "Live"
               ? Stream.succeed(state.track)
               : state._tag === "Failed"

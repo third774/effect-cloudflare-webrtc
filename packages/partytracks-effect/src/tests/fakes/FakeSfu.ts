@@ -1,8 +1,11 @@
 // A fake of the partytracks server route and the Realtime SFU API behind it.
 // It is an `HttpClient` layer. It records each request, answers as the SFU
 // does for the normal cases, and lets a test replace an answer.
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -27,6 +30,14 @@ export type FakeResponse =
   | "network-error"
   /** The request never completes. */
   | "hang"
+  /** The headers arrive, and then the body never ends. */
+  | "hang-body"
+  /** The headers arrive, and the body waits until `releaseBody` is called. */
+  | {
+      readonly status: number;
+      readonly body: unknown;
+      readonly holdBody: true;
+    }
   /** A redirect, as `fetch` reports it with `redirect: "manual"`. */
   | "redirect";
 
@@ -62,6 +73,18 @@ const arrayField = (value: unknown, key: string): ReadonlyArray<unknown> => {
 
 const answer = { type: "answer", sdp: "{}" };
 
+/** A JSON body that waits until its latch opens. */
+const heldJsonBody = (
+  body: unknown,
+  latch: Latch.Latch
+): ReadableStream<Uint8Array> => {
+  const bytes = new TextEncoder().encode(JSON.stringify(body));
+  return Stream.toReadableStreamWith(
+    Stream.fromEffect(latch.await.pipe(Effect.as(bytes))),
+    Context.empty()
+  );
+};
+
 export class FakeSfu {
   readonly requests: RecordedRequest[] = [];
   readonly sessions = new Map<string, FakeSession>();
@@ -76,6 +99,13 @@ export class FakeSfu {
   readonly trackKinds = new Map<string, "audio" | "video">();
   private overrides: Override[] = [];
   private nextSession = 0;
+  private bodyLatch = Latch.makeUnsafe(false);
+
+  /** Lets a held response body arrive. */
+  releaseBody(): void {
+    this.bodyLatch.openUnsafe();
+    this.bodyLatch = Latch.makeUnsafe(false);
+  }
 
   private matcher(match: Matcher): (request: RecordedRequest) => boolean {
     return typeof match === "string"
@@ -251,6 +281,24 @@ export class FakeSfu {
       const response = this.respond(request);
 
       if (response === "hang") return Effect.never;
+      if (response === "hang-body") {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            httpRequest,
+            new Response(
+              new ReadableStream({
+                start() {
+                  // The body never sends a chunk and never closes.
+                }
+              }),
+              {
+                status: 200,
+                headers: { "content-type": "application/json" }
+              }
+            )
+          )
+        );
+      }
       if (response === "network-error") {
         return Effect.fail(
           new HttpClientError.HttpClientError({
@@ -265,6 +313,17 @@ export class FakeSfu {
         // `Response.error()` is the only way to make a status of 0.
         return Effect.succeed(
           HttpClientResponse.fromWeb(httpRequest, Response.error())
+        );
+      }
+      if ("holdBody" in response) {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            httpRequest,
+            new Response(heldJsonBody(response.body, this.bodyLatch), {
+              status: response.status,
+              headers: { "content-type": "application/json" }
+            })
+          )
         );
       }
       return Effect.succeed(

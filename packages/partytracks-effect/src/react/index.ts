@@ -80,9 +80,14 @@ export function usePushedTrack(
 
   useEffect(() => {
     if (pushed === undefined || appliedEncodings.current === encodings) return;
+    const previous = appliedEncodings.current;
     appliedEncodings.current = encodings;
     // The error is in the log of the client.
-    pushed.setSendEncodings(latestEncodings.current ?? []).catch(() => {});
+    pushed.setSendEncodings(latestEncodings.current ?? []).catch(() => {
+      if (appliedEncodings.current === encodings) {
+        appliedEncodings.current = previous;
+      }
+    });
   }, [pushed, encodings]);
 
   return {
@@ -118,10 +123,10 @@ export function usePulledTrack(
 
   const latestRid = useRef(options.preferredRid);
   latestRid.current = options.preferredRid;
-  const appliedRid = useRef(options.preferredRid);
+  const appliedRid = useRef(latestRid.current ?? "");
 
   useEffect(() => {
-    appliedRid.current = latestRid.current;
+    appliedRid.current = latestRid.current ?? "";
     const handle = partyTracks.pull(target, {
       preferredRid: latestRid.current
     });
@@ -132,19 +137,16 @@ export function usePulledTrack(
     };
   }, [partyTracks, target]);
 
-  const { preferredRid } = options;
+  const nextRid = options.preferredRid ?? "";
   useEffect(() => {
-    if (
-      pulled === undefined ||
-      preferredRid === undefined ||
-      appliedRid.current === preferredRid
-    ) {
-      return;
-    }
-    appliedRid.current = preferredRid;
+    if (pulled === undefined || appliedRid.current === nextRid) return;
+    const previous = appliedRid.current;
+    appliedRid.current = nextRid;
     // The error is in the log of the client.
-    pulled.setPreferredRid(preferredRid).catch(() => {});
-  }, [pulled, preferredRid]);
+    pulled.setPreferredRid(nextRid).catch(() => {
+      if (appliedRid.current === nextRid) appliedRid.current = previous;
+    });
+  }, [pulled, nextRid]);
 
   return {
     track: useReadable(pulled?.track ?? noTrack),

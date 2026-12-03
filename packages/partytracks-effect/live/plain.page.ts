@@ -10,13 +10,47 @@ import type {
   TrackMetadata,
   Writable
 } from "../src/client/index";
-import type { LiveApi } from "./api";
+import type { LiveApi, PlannedFailure } from "./api";
 
 const partyTracks = createPartyTracks({ prefix: "/partytracks" });
 
 const log: string[] = [];
 const note = (message: string) => {
   log.push(`${(performance.now() / 1000).toFixed(2)}s ${message}`);
+};
+
+/** A value that the page can send to the runner. */
+const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+
+// Responses that the page gives in place of the server, one for each entry.
+const plannedFailures: PlannedFailure[] = [];
+const originalFetch = globalThis.fetch.bind(globalThis);
+
+const requestUrl = (input: RequestInfo | URL) =>
+  typeof input === "string"
+    ? input
+    : input instanceof URL
+      ? input.href
+      : input.url;
+
+const requestMethod = (input: RequestInfo | URL, init?: RequestInit) =>
+  init?.method ??
+  (typeof input === "string" || input instanceof URL ? "GET" : input.method);
+
+globalThis.fetch = async (input, init) => {
+  const url = requestUrl(input);
+  const method = requestMethod(input, init);
+  const index = plannedFailures.findIndex((failure) =>
+    url.includes(failure.path)
+  );
+  const failure =
+    index === -1 ? undefined : plannedFailures.splice(index, 1)[0];
+  if (failure === undefined) return originalFetch(input, init);
+  note(`fetch ${method} ${url}: the page answers ${failure.status}`);
+  return new Response(JSON.stringify(failure.body), {
+    status: failure.status,
+    headers: { "content-type": "application/json" }
+  });
 };
 
 /** A video track that changes each frame, so that it always sends data. */
@@ -97,6 +131,29 @@ const live: LiveApi = {
   unpublish: (trackName: string) =>
     pushes.get(trackName)?.close() ?? Promise.resolve(),
 
+  unpublishMany: (trackNames: ReadonlyArray<string>) =>
+    Promise.all(
+      trackNames.map(
+        (trackName) => pushes.get(trackName)?.close() ?? Promise.resolve()
+      )
+    ).then(() => undefined),
+
+  pushState: (trackName: string) => {
+    const state = pushes.get(trackName)?.state.get();
+    if (state === undefined) return Promise.resolve(undefined);
+    return Promise.resolve({
+      tag: state._tag,
+      error:
+        state._tag === "Retrying" || state._tag === "Failed"
+          ? plain(state.error)
+          : undefined
+    });
+  },
+
+  failNext: (failure: PlannedFailure) => {
+    plannedFailures.push(failure);
+  },
+
   subscribe: async (name: string, metadata: TrackMetadata) => {
     const target = writable<TrackMetadata | undefined>(metadata);
     const pulled = partyTracks.pull(target);
@@ -139,7 +196,7 @@ const live: LiveApi = {
     if (state === undefined) return undefined;
     const error: unknown =
       state._tag === "Retrying" || state._tag === "Failed"
-        ? JSON.parse(JSON.stringify(state.error))
+        ? plain(state.error)
         : undefined;
     return { tag: state._tag, error };
   },

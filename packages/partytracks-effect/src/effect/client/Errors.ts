@@ -76,6 +76,24 @@ export class NegotiationOutcomeUnknown extends Schema.TaggedError<NegotiationOut
   }
 ) {}
 
+/**
+ * The session failed, and its retry policy ended. A push or a pull that waits
+ * for a session cannot continue.
+ */
+export class SessionFailed extends Schema.TaggedError<SessionFailed>()(
+  "SessionFailed",
+  {
+    error: Schema.Union([
+      ApiTransportError,
+      ApiResponseError,
+      ApiInvalidResponse,
+      ApiAuthRedirect,
+      PeerConnectionFailed,
+      NegotiationOutcomeUnknown
+    ])
+  }
+) {}
+
 /** One track of a request was refused by the SFU. */
 export class TrackError extends Schema.TaggedError<TrackError>()("TrackError", {
   trackName: Schema.optional(Schema.String),
