@@ -10,8 +10,10 @@ entity, so every change to a room is a typed, saved entity message.
 
 Features: camera, microphone and screen sharing, device selection in the
 lobby and in the call (the "Settings" panel), mute and
-camera indicators, raised hands, poor connection indicators (see
-[Connection quality](#connection-quality)), a list of the people in the room, a grid
+camera indicators, raised hands, speaking indicators and a notice when you
+speak while muted (see [Speaking](#speaking)), poor connection indicators (see
+[Connection quality](#connection-quality)), keyboard shortcuts (see
+[Keyboard shortcuts](#keyboard-shortcuts)), a list of the people in the room, a grid
 that shows the most active participants (see [Stage](#stage)), and a room
 chat whose history the room keeps in its SQLite storage.
 
@@ -202,7 +204,7 @@ last activity:
 
 - **Speech.** Each tab measures the level of its microphone's broadcast
   track, the track that the others hear (`Media.speech`). When the level of
-  a 100 ms sample goes above about -34 dBFS, the tab sends `Spoke`, at most
+  a 50 ms sample goes above about -34 dBFS, the tab sends `Spoke`, at most
   once in 2 seconds. A muted microphone sends a silent track, and the tab
   measures nothing while it is muted. The room also ignores `Spoke` from a
   participant whose status shows a muted microphone, and records speech at
@@ -223,6 +225,55 @@ the participant with the more recent activity ranks higher.
 
 The tab pulls video only for the tiles that it shows. It plays the audio of
 all participants.
+
+## Speaking
+
+While a participant speaks, the border of their tile is green, and a small
+animated icon shows in the tile's top right corner. In the list of people,
+their avatar has a green ring. The icon is always in the tile, and it only
+fades in and out, so nothing moves when it shows. A participant who speaks
+with a raised hand has the green border. The badge in the label still shows
+the hand.
+
+**Measurement.** Each tab measures the audio itself, so the indicator does
+not wait for the room. All measurements of a tab share one `AudioContext`
+(`makeAudioMeter` in `src/client/media/voiceActivity.ts`), which reads the
+level of each track every 50 ms:
+
+- The tab's own speech comes from the microphone's local monitor track
+  (`Media.localVoice`). That track is the microphone's track also while the
+  microphone is muted. The tab's own tile shows the indicator only while the
+  microphone is not muted.
+- The speech of another participant comes from their pulled audio track
+  (`Media.remoteVoice`). The pull shares the transceiver of the pull that
+  plays the audio. A muted participant is not measured.
+
+Speech starts after 2 loud samples in a row (100 ms) and stops after 16
+quiet samples in a row (800 ms), so the pauses between words do not stop it.
+A sample is loud from about -34 dBFS.
+
+**Muted notice.** When the user speaks while the microphone is muted, the
+notice "You are muted. Press ⌘D to unmute." shows above the controls, with
+an "Unmute" button. It stays while the user speaks, and for 3 seconds
+after. A mute while the user speaks does not show it, until the user stops
+and speaks again. The notice covers the stage, so nothing moves when it
+shows.
+
+## Keyboard shortcuts
+
+In the call, the command key is Command (⌘) on macOS and iOS, and Control on
+the other platforms:
+
+| Keys | Action |
+| ---- | ------ |
+| ⌘D | Mute or unmute the microphone |
+| ⌘E | Turn the camera off or on |
+| Escape | Close the side panel: chat, people or settings |
+
+The shortcuts work everywhere in the page, also in the chat field. The
+browser does not do its own action for ⌘D and ⌘E (for example a bookmark).
+The tooltips of the two buttons show their shortcut, and the buttons have
+`aria-keyshortcuts`.
 
 ## Connection quality
 

@@ -13,7 +13,7 @@ import {
   type TransformFailed
 } from "effect-cloudflare-webrtc/effect/client"
 import { type LinkSample, summarize } from "./networkQuality.ts"
-import { voiceSpikes } from "./voiceActivity.ts"
+import { isLoud, makeAudioMeter, voiceActivity } from "./voiceActivity.ts"
 
 export const MediaDevice = Schema.Struct({
   deviceId: Schema.String,
@@ -85,6 +85,11 @@ export class Media extends Context.Service<Media, {
   // `speechReportIntervalMillis`. It never emits while the microphone is
   // muted.
   readonly speech: Stream.Stream<void>
+  // True while the user speaks into the microphone, also while it is muted.
+  readonly localVoice: Stream.Stream<boolean>
+  // True while a remote audio track has speech. The track is pulled while
+  // the stream runs.
+  readonly remoteVoice: (track: TrackRef) => Stream.Stream<boolean>
   // A sample of the connection to the SFU every 2 seconds, while a session
   // is open.
   readonly link: Stream.Stream<LinkSample>
@@ -107,6 +112,7 @@ export class Media extends Context.Service<Media, {
       const microphone = yield* Mic.make({ broadcasting: !import.meta.env.DEV })
       const camera = yield* Camera.make({ broadcasting: true })
       const screenshare = yield* Screenshare.make({ audio: true })
+      const meter = yield* makeAudioMeter
 
       // The package reports a source as broadcasting only while its broadcast
       // track has a consumer. A source that is off gives a fallback track
@@ -179,11 +185,17 @@ export class Media extends Context.Service<Media, {
       // measured.
       const speech = microphone.isBroadcasting.changes.pipe(
         Stream.switchMap((broadcasting) =>
-          broadcasting ? Stream.switchMap(microphone.broadcastTrack, voiceSpikes) : Stream.empty
+          broadcasting
+            ? microphone.broadcastTrack.pipe(Stream.switchMap(meter.levels), Stream.filter(isLoud), Stream.as(undefined))
+            : Stream.empty
         ),
         Stream.rechunk(1),
         Stream.throttle({ cost: () => 1, units: 1, duration: speechReportIntervalMillis, strategy: "enforce" })
       )
+
+      // The local monitor track is the microphone's track also while the
+      // broadcast is stopped, so it shows speech while the user is muted.
+      const localVoice = voiceActivity(Stream.switchMap(microphone.localMonitorTrack, meter.levels))
 
       const mediaConnected = realtime.session.changes.pipe(
         Stream.map((session) => {
@@ -238,6 +250,8 @@ export class Media extends Context.Service<Media, {
         selectMicrophone: (deviceId) => select(microphone, deviceId),
         selectCamera: (deviceId) => select(camera, deviceId),
         speech,
+        localVoice,
+        remoteVoice: (track) => voiceActivity(Stream.switchMap(pull(track), meter.levels)),
         link: realtime.stats().pipe(Stream.map(summarize)),
         mediaConnected,
         localTrack: (source) => source === "camera" ? camera.broadcastTrack : screenshare.video.broadcastTrack,

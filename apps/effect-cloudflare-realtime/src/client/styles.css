@@ -11,6 +11,7 @@
   --danger: #e5484d;
   --info: #3e8cff;
   --warn: #f5c542;
+  --speak: #3ecf8e;
   --radius: 14px;
   color-scheme: dark;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -385,17 +386,86 @@ code {
     left 250ms ease,
     width 250ms ease,
     height 250ms ease,
-    outline-color 150ms;
+    outline-color 150ms,
+    box-shadow 150ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .tile {
-    transition: outline-color 150ms;
+    transition:
+      outline-color 150ms,
+      box-shadow 150ms;
   }
 }
 
 .tile.hand {
   outline-color: var(--warn);
+}
+
+/* After .tile.hand: a participant who speaks with a raised hand shows as
+   speaking. The badge in the label still shows the hand. */
+.tile.speaking {
+  outline-color: var(--speak);
+  box-shadow: 0 0 0 4px rgb(62 207 142 / 0.25);
+}
+
+/* It is always in the tile, out of the flow, so that it does not move
+   anything when it shows. */
+.speaking-indicator {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.6rem;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 1.6rem;
+  padding: 0 0.45rem;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.6);
+  opacity: 0;
+  transition: opacity 150ms;
+  pointer-events: none;
+}
+
+.speaking-indicator.on {
+  opacity: 1;
+}
+
+.speaking-bar {
+  width: 3px;
+  height: 0.75rem;
+  border-radius: 2px;
+  background: var(--speak);
+  transform-origin: center;
+  animation: speaking 900ms ease-in-out infinite paused;
+}
+
+.speaking-bar:nth-child(2) {
+  animation-delay: -300ms;
+}
+
+.speaking-bar:nth-child(3) {
+  animation-delay: -600ms;
+}
+
+.speaking-indicator.on .speaking-bar {
+  animation-play-state: running;
+}
+
+@keyframes speaking {
+  0%,
+  100% {
+    transform: scaleY(0.4);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .speaking-bar {
+    animation: none;
+  }
 }
 
 .tile.more {
@@ -423,6 +493,11 @@ code {
 
 .more-avatars .avatar {
   outline: 3px solid var(--surface-2);
+}
+
+/* Outside the outline, which covers a shadow. */
+.more-avatars .avatar.speaking {
+  box-shadow: 0 0 0 5px var(--speak);
 }
 
 .more-count {
@@ -460,11 +535,16 @@ code {
   color: #fff;
   font-weight: 700;
   font-size: clamp(1rem, 3vw, 2.2rem);
+  transition: box-shadow 150ms;
 }
 
 .avatar.small {
   width: 2.25rem;
   font-size: 0.85rem;
+}
+
+.avatar.speaking {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--speak);
 }
 
 .tile-label {
@@ -523,14 +603,53 @@ code {
   display: none;
 }
 
-.media-error {
+/* Notices above the controls. They cover the stage, so that they do not
+   move anything when they show. */
+.call-notices {
   grid-area: controls;
   align-self: start;
   justify-self: center;
-  transform: translateY(-120%);
+  position: relative;
+  width: 0;
+  height: 0;
+}
+
+.call-notices-stack {
+  position: absolute;
+  bottom: 0.5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  width: max-content;
+  max-width: 90vw;
+}
+
+.media-error {
+  margin: 0;
   background: var(--surface-2);
   padding: 0.4rem 0.8rem;
   border-radius: 8px;
+}
+
+.muted-notice {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.4rem 0.5rem 0.4rem 0.8rem;
+  border-radius: 999px;
+  background: var(--surface-3);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.4);
+  font-size: 0.9rem;
+}
+
+.muted-notice .icon {
+  width: 1rem;
+  height: 1rem;
+  color: #ff8e8e;
 }
 
 /* Controls */

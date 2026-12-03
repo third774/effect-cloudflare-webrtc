@@ -19,6 +19,7 @@ import { initialNetworkState, isPoor, LinkSample, NetworkState, nextNetworkState
 import { PlayRemoteAudio, ShowLocalVideo, ShowRemoteVideo } from "../../media/mounts.ts"
 import { noSize, type Placement, placeTiles, Size } from "../layout.ts"
 import { type ConnectionEvent, RoomConnection } from "../RoomConnection.ts"
+import { commandShortcut, isApplePlatform, type Shortcut, shortcutOf, type ShortcutKeys } from "../shortcuts.ts"
 import { arrangeGrid } from "../stage.ts"
 
 export const CallMessage = UiSchema.TaggedEnum({
@@ -34,6 +35,12 @@ export const CallMessage = UiSchema.TaggedEnum({
   PublishedLocalTracks: { tracks: PublishedTracks },
   SampledLink: { sample: LinkSample },
   ChangedMediaConnection: { connected: Schema.Boolean },
+  ChangedOwnVoice: { speaking: Schema.Boolean },
+  ChangedRemoteVoice: { participantId: Schema.String, speaking: Schema.Boolean },
+  ExpiredMutedNotice: {},
+  ClickedUnmute: {},
+  DetectedPlatform: { apple: Schema.Boolean },
+  PressedShortcut: { shortcut: Schema.Literals(["ToggleMicrophone", "ToggleCamera", "ClosePanel"]) },
   ToggledMicrophone: { pressed: Schema.Boolean },
   ToggledCamera: { pressed: Schema.Boolean },
   ToggledScreenshare: { pressed: Schema.Boolean },
@@ -116,6 +123,40 @@ const FollowChat = Mount.make(
     )
 )
 
+type KeyboardEvent = { readonly _tag: "Platform"; readonly apple: boolean } | {
+  readonly _tag: "Shortcut"
+  readonly shortcut: Shortcut
+}
+
+// Reports the platform, then each keyboard shortcut that the user presses
+// anywhere in the page. The browser does not do its own action for the
+// shortcut, for example a bookmark for Command+D.
+const CallKeyboard = Mount.makeStream(
+  "CallKeyboard",
+  {},
+  (node: HTMLElement) =>
+    Stream.callback<KeyboardEvent>((queue) =>
+      Effect.gen(function*() {
+        const document = node.ownerDocument
+        const apple = isApplePlatform(document.defaultView?.navigator.platform ?? "")
+        Queue.offerUnsafe(queue, { _tag: "Platform", apple })
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const listener = (event: globalThis.KeyboardEvent) => {
+              const shortcut = shortcutOf(event, apple)
+              if (shortcut === null) return
+              if (shortcut !== "ClosePanel") event.preventDefault()
+              Queue.offerUnsafe(queue, { _tag: "Shortcut", shortcut })
+            }
+            document.addEventListener("keydown", listener)
+            return listener
+          }),
+          (listener) => Effect.sync(() => document.removeEventListener("keydown", listener))
+        )
+      })
+    )
+)
+
 // Reports the size of the element now and after each change.
 const MeasureSize = Mount.makeStream(
   "MeasureSize",
@@ -172,6 +213,16 @@ const CallModel = Schema.Struct({
   network: NetworkState,
   // False while the connection to the SFU is down.
   mediaConnected: Schema.Boolean,
+  // True while the user speaks into the microphone, also while it is muted.
+  ownVoice: Schema.Boolean,
+  // The other participants whose audio has speech now.
+  speaking: Schema.Array(Schema.String),
+  // True after the user spoke while muted, until a short time after the
+  // speech stops.
+  mutedNotice: Schema.Boolean,
+  // Command is the key of the shortcuts on Apple platforms, Control on the
+  // others.
+  applePlatform: Schema.Boolean,
   // The side panel that is open, if any.
   panel: Schema.Literals(["None", "Chat", "People", "Settings"]),
   chatDraft: Schema.String,
@@ -208,6 +259,7 @@ interface MediaTile {
   readonly self: boolean
   readonly connected: boolean
   readonly status: MediaStatus
+  readonly speaking: boolean
   readonly video: TrackRef | null
 }
 
@@ -255,14 +307,16 @@ const placementStyle = (placement: Placement) => ({
   height: px(placement.height)
 })
 
-const avatar = CallDef.fragment((h, name: string, size: "large" | "small" = "large") =>
-  h.div.class("avatar", size === "small" && "small").attr("aria-hidden", "true").children(initials(name) || "?")
+const avatar = CallDef.fragment((h, name: string, size: "large" | "small" = "large", speaking: boolean = false) =>
+  h.div.class("avatar", size === "small" && "small", speaking && "speaking").attr("aria-hidden", "true").children(
+    initials(name) || "?"
+  )
 )
 
 // The number of avatars that the "more" tile shows.
 const moreTileAvatars = 3
 
-const moreTileView = CallDef.fragment((h, tile: MoreTile, placement: Placement) =>
+const moreTileView = CallDef.fragment((h, tile: MoreTile, placement: Placement, speaking: ReadonlySet<string>) =>
   Button(h, { onPress: CallMessage.ClickedMoreParticipants(), element: h.button.key(tile.key) })
     .class("tile more")
     .attr("aria-label", `${tile.hidden.length} more participants. Show all participants`)
@@ -270,7 +324,7 @@ const moreTileView = CallDef.fragment((h, tile: MoreTile, placement: Placement) 
     .children(
       h.div.class("more-avatars").children(
         tile.hidden.slice(0, moreTileAvatars).map((participant) =>
-          avatar(h, participant.name, "small").key(participant.id)
+          avatar(h, participant.name, "small", speaking.has(participant.id)).key(participant.id)
         )
       ),
       h.span.class("more-count").children(`+${tile.hidden.length} more`)
@@ -323,10 +377,18 @@ const mediaTileView = CallDef.fragment((h, tile: MediaTile, placement: Placement
       .onMount(ShowRemoteVideo({ track: tile.video }))
 
   return h.figure.key(tile.key)
-    .class("tile", tile.kind, tile.status.handRaised && tile.kind === "camera" && "hand", !tile.connected && "away")
+    .class(
+      "tile",
+      tile.kind,
+      tile.status.handRaised && tile.kind === "camera" && "hand",
+      tile.speaking && tile.kind === "camera" && "speaking",
+      !tile.connected && "away"
+    )
     .style(placementStyle(placement))
     .children(
       video ?? avatar(h, tile.name),
+      // Always in the tile, so that it does not move anything when it shows.
+      tile.kind === "camera" && speakingIndicator(h, tile.speaking),
       h.figcaption.class("tile-label").children(
         tile.kind === "camera" && !tile.status.audioEnabled &&
           h.span.class("badge muted").attr("title", "Muted").children(Icon(h, "microphoneOff")),
@@ -341,13 +403,21 @@ const mediaTileView = CallDef.fragment((h, tile: MediaTile, placement: Placement
     )
 })
 
+const speakingIndicator = CallDef.fragment((h, speaking: boolean) =>
+  h.span.class("speaking-indicator", speaking && "on").attr("aria-hidden", "true").children(
+    h.span.class("speaking-bar"),
+    h.span.class("speaking-bar"),
+    h.span.class("speaking-bar")
+  )
+)
+
 // The tiles of one area of the stage. Before the area is measured, it shows
 // no tiles, so that the tiles do not grow from nothing.
-const stageTiles = CallDef.fragment((h, area: Size, tiles: ReadonlyArray<Tile>) =>
+const stageTiles = CallDef.fragment((h, area: Size, tiles: ReadonlyArray<Tile>, speaking: ReadonlySet<string>) =>
   area.width === 0 || area.height === 0
     ? []
     : placeTiles(area, tiles).map(({ item, placement }) =>
-      item.kind === "more" ? moreTileView(h, item, placement) : mediaTileView(h, item, placement)
+      item.kind === "more" ? moreTileView(h, item, placement, speaking) : mediaTileView(h, item, placement)
     )
 )
 
@@ -370,13 +440,17 @@ const panelHeader = CallDef.fragment((h, title: string, closeLabel: string) =>
 
 // Everyone in the room: the tab's own participant first, then the others in
 // the order that they joined.
-const peopleView = CallDef.fragment((h, people: ReadonlyArray<{ readonly participant: Participant; readonly self: boolean }>) =>
+const peopleView = CallDef.fragment((h, people: ReadonlyArray<{
+  readonly participant: Participant
+  readonly self: boolean
+  readonly speaking: boolean
+}>) =>
   h.aside.class("panel people").attr("aria-label", "People").children(
     panelHeader(h, `People (${people.length})`, "Close the list of people"),
     h.ul.class("people-list").children(
-      people.map(({ participant, self }) =>
+      people.map(({ participant, self, speaking }) =>
         h.li.key(participant.id).class("person", !participant.connected && "away").children(
-          avatar(h, participant.name, "small"),
+          avatar(h, participant.name, "small", speaking),
           h.span.class("person-name").children(self ? `${participant.name} (you)` : participant.name),
           h.span.class("person-status").children(
             !participant.connected && h.span.class("badge away").children("Reconnecting…"),
@@ -451,6 +525,17 @@ const chatView = CallDef.fragment((h, model: CallModel) =>
   )
 )
 
+// Shown when the user speaks while the microphone is muted.
+const mutedNoticeView = CallDef.fragment((h, shortcut: ShortcutKeys) =>
+  h.div.class("muted-notice").attr("role", "status").children(
+    Icon(h, "microphoneOff"),
+    h.span(`You are muted. Press ${shortcut.label} to unmute.`),
+    Button(h, { onPress: CallMessage.ClickedUnmute() })
+      .class("button small")
+      .children("Unmute")
+  )
+)
+
 const ControlToggle = CallDef.fragment((h, options: {
   readonly pressed: boolean
   readonly label: string
@@ -458,10 +543,15 @@ const ControlToggle = CallDef.fragment((h, options: {
   readonly className: string
   readonly onToggle: (state: { readonly pressed: boolean }) => typeof CallMessage.Type
   readonly badge?: number
+  readonly shortcut?: ShortcutKeys
 }) =>
   Toggle(h, { props: { pressed: options.pressed }, onToggle: options.onToggle })
     .class("control", options.className)
-    .attrs({ "aria-label": options.label, title: options.label })
+    .attrs({
+      "aria-label": options.label,
+      title: options.shortcut === undefined ? options.label : `${options.label} (${options.shortcut.label})`,
+      ...(options.shortcut === undefined ? {} : { "aria-keyshortcuts": options.shortcut.aria })
+    })
     .children(
       Icon(h, options.icon),
       options.badge !== undefined && options.badge > 0 && h.span.class("control-badge").children(String(options.badge))
@@ -478,6 +568,10 @@ export const CallNoDeps = CallDef.make({
     handRaised: false,
     network: initialNetworkState,
     mediaConnected: true,
+    ownVoice: false,
+    speaking: [],
+    mutedNotice: false,
+    applePlatform: false,
     panel: "None",
     chatDraft: "",
     unreadChat: 0,
@@ -497,7 +591,11 @@ export const CallNoDeps = CallDef.make({
         gridSlots: arrangeGrid($.model.gridSlots, others(participants, selfId))
       }),
     ChangedParticipants: ($, { participants }) =>
-      $.evolve({ participants, gridSlots: arrangeGrid($.model.gridSlots, others(participants, $.model.selfId)) }),
+      $.evolve({
+        participants,
+        gridSlots: arrangeGrid($.model.gridSlots, others(participants, $.model.selfId)),
+        speaking: (speaking) => speaking.filter((id) => participants.some((participant) => participant.id === id))
+      }),
     ReceivedChatMessage: ($, { message }) =>
       $.evolve({
         chat: (chat) => [...chat, message],
@@ -508,7 +606,32 @@ export const CallNoDeps = CallDef.make({
     SampledLink: ($, { sample }) =>
       $.evolve({ network: (network) => nextNetworkState(network, isPoor(sample, poorSenders($.model.participants))) }),
     ChangedMediaConnection: ($, { connected }) => $.evolve({ mediaConnected: connected }),
-    ToggledMicrophone: ($, { pressed }) => $.emit(CallEvents.RequestedMicrophone({ enabled: pressed })),
+    ChangedOwnVoice: ($, { speaking }) =>
+      $.evolve({
+        ownVoice: speaking,
+        mutedNotice: (shown) => shown || (speaking && !$.props.local.microphoneOn)
+      }),
+    ChangedRemoteVoice: ($, { participantId, speaking }) =>
+      $.evolve({
+        speaking: (ids) => [...ids.filter((id) => id !== participantId), ...(speaking ? [participantId] : [])]
+      }),
+    ExpiredMutedNotice: ($) => $.evolve({ mutedNotice: false }),
+    ClickedUnmute: ($) => $.evolve({ mutedNotice: false }).emit(CallEvents.RequestedMicrophone({ enabled: true })),
+    DetectedPlatform: ($, { apple }) => $.evolve({ applePlatform: apple }),
+    PressedShortcut: ($, { shortcut }) => {
+      switch (shortcut) {
+        case "ToggleMicrophone":
+          return $.evolve({ mutedNotice: false }).emit(
+            CallEvents.RequestedMicrophone({ enabled: !$.props.local.microphoneOn })
+          )
+        case "ToggleCamera":
+          return $.emit(CallEvents.RequestedCamera({ enabled: !$.props.local.cameraOn }))
+        case "ClosePanel":
+          return $.model.panel === "None" ? $.model : $.evolve({ panel: "None" })
+      }
+    },
+    ToggledMicrophone: ($, { pressed }) =>
+      $.evolve({ mutedNotice: false }).emit(CallEvents.RequestedMicrophone({ enabled: pressed })),
     ToggledCamera: ($, { pressed }) => $.emit(CallEvents.RequestedCamera({ enabled: pressed })),
     ToggledScreenshare: ($, { pressed }) => $.emit(CallEvents.RequestedScreenshare({ enabled: pressed })),
     ClickedStopSharing: ($) => $.emit(CallEvents.RequestedScreenshare({ enabled: false })),
@@ -570,6 +693,34 @@ export const CallNoDeps = CallDef.make({
       )
     ),
     Subscription.make(
+      "ownVoice",
+      Stream.unwrap(Effect.map(Media, (media) => media.localVoice)).pipe(
+        Stream.map((speaking) => CallMessage.ChangedOwnVoice({ speaking }))
+      )
+    ),
+    // The notice stays while the user speaks, and for a short time after.
+    model.mutedNotice && !model.ownVoice &&
+    Subscription.make(
+      "hideMutedNotice",
+      Stream.fromEffect(Effect.as(Effect.sleep("3 seconds"), CallMessage.ExpiredMutedNotice()))
+    ),
+    // The audio of each participant that is not muted is measured here,
+    // so that the speaking indicator does not wait for the room.
+    ...others(model.participants, model.selfId).flatMap((participant) =>
+      participant.status.audioEnabled && participant.tracks.audio !== null
+        ? [
+          Subscription.make(
+            "remoteVoice",
+            [participant.id, participant.tracks.audio.sessionId, participant.tracks.audio.trackName],
+            ([participantId, sessionId, trackName]) =>
+              Stream.unwrap(Effect.map(Media, (media) => media.remoteVoice({ sessionId, trackName }))).pipe(
+                Stream.map((speaking) => CallMessage.ChangedRemoteVoice({ participantId, speaking }))
+              )
+          )
+        ]
+        : []
+    ),
+    Subscription.make(
       "speech",
       Stream.unwrap(Effect.gen(function*() {
         const media = yield* Media
@@ -582,6 +733,15 @@ export const CallNoDeps = CallDef.make({
     const { local, name, roomId } = h.props
     const remote = others(model.participants, model.selfId)
     const selfStatus = statusOf(local, model)
+    const selfSpeaking = model.ownVoice && local.microphoneOn
+    // A muted participant's last report can be stale, so only those that
+    // are not muted count.
+    const speaking = new Set(
+      remote.filter((participant) => participant.status.audioEnabled && model.speaking.includes(participant.id))
+        .map((participant) => participant.id)
+    )
+    const microphoneShortcut = commandShortcut("D", model.applePlatform)
+    const cameraShortcut = commandShortcut("E", model.applePlatform)
     const selfTile = (kind: MediaTile["kind"]): MediaTile => ({
       key: `self-${kind}`,
       kind,
@@ -589,6 +749,7 @@ export const CallNoDeps = CallDef.make({
       self: true,
       connected: true,
       status: selfStatus,
+      speaking: kind === "camera" && selfSpeaking,
       video: null
     })
     const remoteTile = (participant: Participant, kind: MediaTile["kind"]): MediaTile => ({
@@ -598,6 +759,7 @@ export const CallNoDeps = CallDef.make({
       self: false,
       connected: participant.connected,
       status: participant.status,
+      speaking: kind === "camera" && speaking.has(participant.id),
       video: kind === "camera" ? participant.tracks.video : participant.tracks.screenVideo
     })
     // Every shared screen has a tile, also of a participant without a
@@ -622,8 +784,8 @@ export const CallNoDeps = CallDef.make({
     ]
     const self = model.participants.find((participant) => participant.id === model.selfId)
     const people = [
-      ...(self === undefined ? [] : [{ participant: { ...self, status: selfStatus }, self: true }]),
-      ...remote.map((participant) => ({ participant, self: false }))
+      ...(self === undefined ? [] : [{ participant: { ...self, status: selfStatus }, self: true, speaking: selfSpeaking }]),
+      ...remote.map((participant) => ({ participant, self: false, speaking: speaking.has(participant.id) }))
     ]
     const audioTracks = remote.flatMap((participant) => [
       ...(participant.tracks.audio === null ? [] : [participant.tracks.audio]),
@@ -632,7 +794,13 @@ export const CallNoDeps = CallDef.make({
         : [])
     ])
 
-    return h.div.class("call", model.panel !== "None" && "with-panel").children(
+    return h.div.class("call", model.panel !== "None" && "with-panel").onMount(
+      CallKeyboard().pipe(Mount.map((event) =>
+        event._tag === "Platform"
+          ? CallMessage.DetectedPlatform({ apple: event.apple })
+          : CallMessage.PressedShortcut({ shortcut: event.shortcut })
+      ))
+    ).children(
       h.header.class("call-header").children(
         h.div.class("brand small").children(
           h.span.class("brand-mark").attr("aria-hidden", "true").children("◉"),
@@ -656,30 +824,37 @@ export const CallNoDeps = CallDef.make({
         screens.length > 0 &&
           h.div.class("focus")
             .onMount(MeasureSize().pipe(Mount.map((size) => CallMessage.ResizedStageArea({ area: "focus", size }))))
-            .children(stageTiles(h, model.stage.focus, screens)),
+            .children(stageTiles(h, model.stage.focus, screens, speaking)),
         h.div.class("grid")
           .onMount(MeasureSize().pipe(Mount.map((size) => CallMessage.ResizedStageArea({ area: "grid", size }))))
-          .children(stageTiles(h, model.stage.grid, cameras))
+          .children(stageTiles(h, model.stage.grid, cameras, speaking))
       ),
       model.panel === "Chat" && chatView(h, model),
       model.panel === "People" && peopleView(h, people),
       model.panel === "Settings" && settingsView(h, local),
       h.audio.class("audio-sink").attr("aria-hidden", "true").onMount(PlayRemoteAudio({ tracks: audioTracks })),
-      local.error !== null && h.p.class("media-error").attr("role", "alert").children(local.error),
+      h.div.class("call-notices").children(
+        h.div.class("call-notices-stack").children(
+          model.mutedNotice && !local.microphoneOn && mutedNoticeView(h, microphoneShortcut),
+          local.error !== null && h.p.class("media-error").attr("role", "alert").children(local.error)
+        )
+      ),
       h.footer.class("controls").attr("aria-label", "Call controls").children(
         ControlToggle(h, {
           pressed: local.microphoneOn,
           label: local.microphoneOn ? "Mute microphone" : "Unmute microphone",
           icon: local.microphoneOn ? "microphone" : "microphoneOff",
           className: local.microphoneOn ? "on" : "off",
-          onToggle: ({ pressed }) => CallMessage.ToggledMicrophone({ pressed })
+          onToggle: ({ pressed }) => CallMessage.ToggledMicrophone({ pressed }),
+          shortcut: microphoneShortcut
         }),
         ControlToggle(h, {
           pressed: local.cameraOn,
           label: local.cameraOn ? "Turn off camera" : "Turn on camera",
           icon: local.cameraOn ? "camera" : "cameraOff",
           className: local.cameraOn ? "on" : "off",
-          onToggle: ({ pressed }) => CallMessage.ToggledCamera({ pressed })
+          onToggle: ({ pressed }) => CallMessage.ToggledCamera({ pressed }),
+          shortcut: cameraShortcut
         }),
         ControlToggle(h, {
           pressed: local.screensharing,
