@@ -60,6 +60,7 @@ export const make = (
     const media = yield* MediaDevices;
     const element = options.audioElement;
     const mediaStream = new MediaStream();
+    let released = false;
     const isPlaying = yield* SubscriptionRef.make(false);
     const devices = yield* SubscriptionRef.make<ReadonlyArray<MediaDeviceInfo>>(
       []
@@ -115,10 +116,11 @@ export const make = (
     yield* listen("pause", SubscriptionRef.set(isPlaying, false));
 
     const refresh = Effect.sync(() => {
-      element.srcObject = mediaStream;
+      if (!released) element.srcObject = mediaStream;
     });
     yield* Effect.acquireRelease(refresh, () =>
       Effect.sync(() => {
+        released = true;
         for (const track of mediaStream.getTracks()) {
           mediaStream.removeTrack(track);
         }
@@ -139,6 +141,7 @@ export const make = (
           let current: MediaStreamTrack | undefined;
           const replace = (next: MediaStreamTrack | undefined) =>
             Effect.suspend(() => {
+              if (released) return Effect.void;
               if (current !== undefined) mediaStream.removeTrack(current);
               if (next !== undefined) mediaStream.addTrack(next);
               current = next;
