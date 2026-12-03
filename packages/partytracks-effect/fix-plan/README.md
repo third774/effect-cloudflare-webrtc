@@ -29,6 +29,7 @@ graph LR
   subgraph W2["Wave 2"]
     T09[T09 Interruptible acquire<br/>42]
     T13[T13 Live tests<br/>56 57]
+    T14[T14 Push retry, same transceivers<br/>57]
   end
   subgraph W3["Wave 3"]
     T10[T10 Setters, shared RID<br/>40 43]
@@ -57,7 +58,8 @@ graph LR
   T05 --> M
   T06 --> M
   T12 --> M
-  T13 --> M
+  T13 --> T14
+  T14 --> M
   classDef gate fill:#fff3,stroke-dasharray: 4 4
 ```
 
@@ -79,22 +81,23 @@ Why this order:
 
 ## Tasks
 
-| Task                                    | Bugs                       | Depends on                   | Main files                                                       |
-| --------------------------------------- | -------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| [T01](./T01-api-body-timeout.md)        | 34 (API)                   | –                            | `RealtimeApi.ts`                                                 |
-| [T02](./T02-negotiator.md)              | 39, 44, 57, 34 (queue), 22 | –                            | `Negotiator.ts`, `errorAction.ts`                                |
-| [T03](./T03-devices.md)                 | 47, 48                     | –                            | `DevicePreferences.ts`, `devicePriority.ts`, `ResilientTrack.ts` |
-| [T04](./T04-screenshare.md)             | 49                         | –                            | `Screenshare.ts`                                                 |
-| [T05](./T05-server-path.md)             | 54                         | –                            | `routePartyTracksRequest.ts`                                     |
-| [T06](./T06-audiosink-dispose.md)       | 51                         | –                            | `client/sources.ts`, `AudioSink.ts`                              |
-| [T07](./T07-latest-wins.md)             | 38                         | –                            | `Subscribable.ts`, returned objects of `PartyTracks.ts`          |
-| [T08a](./T08a-session.md)               | 35, 37                     | –                            | `Session.ts` (supervisor)                                        |
-| [T08b](./T08b-push-pull-state.md)       | 36, 41, 45, 46             | –                            | `PartyTracks.ts` (loops), `Errors.ts`                            |
-| [T09](./T09-interruptible-acquire.md)   | 42                         | T02, T08a, T08b              | `PartyTracks.ts`, `Session.ts`                                   |
-| [T10](./T10-setters-and-shared-rid.md)  | 40 (core), 43              | T07, T09                     | `PartyTracks.ts`, `Session.ts`                                   |
-| [T11](./T11-react-and-setter-errors.md) | 52, 53, 40 (React)         | –                            | `react/index.ts`, `client/PartyTracks.ts` (setters)              |
-| [T12](./T12-observability.md)           | 55                         | T01–T03, T08a, T08b, T09–T11 | most files                                                       |
-| [T13](./T13-live-verification.md)       | 56, 57 (verify)            | T02, `live/.env`             | `live/*`                                                         |
+| Task                                        | Bugs                           | Depends on                   | Main files                                                       |
+| ------------------------------------------- | ------------------------------ | ---------------------------- | ---------------------------------------------------------------- |
+| [T01](./T01-api-body-timeout.md)            | 34 (API)                       | –                            | `RealtimeApi.ts`                                                 |
+| [T02](./T02-negotiator.md)                  | 39, 44, 57, 34 (queue), 22     | –                            | `Negotiator.ts`, `errorAction.ts`                                |
+| [T03](./T03-devices.md)                     | 47, 48                         | –                            | `DevicePreferences.ts`, `devicePriority.ts`, `ResilientTrack.ts` |
+| [T04](./T04-screenshare.md)                 | 49                             | –                            | `Screenshare.ts`                                                 |
+| [T05](./T05-server-path.md)                 | 54                             | –                            | `routePartyTracksRequest.ts`                                     |
+| [T06](./T06-audiosink-dispose.md)           | 51                             | –                            | `client/sources.ts`, `AudioSink.ts`                              |
+| [T07](./T07-latest-wins.md)                 | 38                             | –                            | `Subscribable.ts`, returned objects of `PartyTracks.ts`          |
+| [T08a](./T08a-session.md)                   | 35, 37                         | –                            | `Session.ts` (supervisor)                                        |
+| [T08b](./T08b-push-pull-state.md)           | 36, 41, 45, 46                 | –                            | `PartyTracks.ts` (loops), `Errors.ts`                            |
+| [T09](./T09-interruptible-acquire.md)       | 42                             | T02, T08a, T08b              | `PartyTracks.ts`, `Session.ts`                                   |
+| [T10](./T10-setters-and-shared-rid.md)      | 40 (core), 43                  | T07, T09                     | `PartyTracks.ts`, `Session.ts`                                   |
+| [T11](./T11-react-and-setter-errors.md)     | 52, 53, 40 (React)             | –                            | `react/index.ts`, `client/PartyTracks.ts` (setters)              |
+| [T12](./T12-observability.md)               | 55                             | T01–T03, T08a, T08b, T09–T11 | most files                                                       |
+| [T13](./T13-live-verification.md)           | 56, 57 (verify)                | T02, `live/.env`             | `live/*`                                                         |
+| [T14](./T14-push-retry-same-transceiver.md) | 57 (the defect that T13 found) | T02, T09, T13                | `Negotiator.ts`, `PartyTracks.ts` (`publishOnce`)                |
 
 Critical path: T08b (or T02) → T09 → T10 → T12. At most 10 subagents run at
 the same time (wave 1).
@@ -107,7 +110,7 @@ the same time (wave 1).
 | BUG-35, 37                                         | T08a                               |
 | BUG-36, 41, 45, 46                                 | T08b                               |
 | BUG-38                                             | T07 (API), T10 (internal streams)  |
-| BUG-39, 44, 57                                     | T02 (57 also T13)                  |
+| BUG-39, 44, 57                                     | T02 (57 also T13 and T14)          |
 | BUG-40                                             | T10 (core), T11 (React)            |
 | BUG-42                                             | T09                                |
 | BUG-43                                             | T10                                |
@@ -156,7 +159,9 @@ fix/integration`, then `pnpm install --offline` in the worktree.
 For each task:
 
 3. Start one `general` subagent with the model
-   `cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4-pro`. The prompt is:
+   `cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017#high`
+   (`deepseek-v4-pro` points to a snapshot that was deprecated on
+   2026-11-20). The prompt is:
    "Read `<abs path>/fix-plan/_common.md`, then `<abs path>/fix-plan/<task
 file>`. Your worktree is `<dir>`." Nothing else is necessary.
 4. Read the report. If it is `Partial` or `Blocked`, answer the subagent
