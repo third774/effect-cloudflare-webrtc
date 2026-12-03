@@ -256,6 +256,7 @@ export const makeNegotiator = (options: {
     const pushResolver = RequestResolver.make<PushRequest>((entries) =>
       queue.withPermit(
         Effect.gen(function* () {
+          yield* Effect.annotateCurrentSpan({ sessionId: auth.sessionId });
           const live: Array<Request.Entry<PushRequest>> = [];
           for (const entry of entries) {
             if (Deferred.isDoneUnsafe(entry.request.abandoned)) {
@@ -265,6 +266,12 @@ export const makeNegotiator = (options: {
             }
           }
           if (live.length === 0) return;
+          const only = live.length === 1 ? live[0] : undefined;
+          if (only !== undefined) {
+            yield* Effect.annotateCurrentSpan({
+              trackName: only.request.input.trackName
+            });
+          }
           if (peerConnection.signalingState === "closed") {
             const error = unknown("tracks/new")(
               "The peer connection is closed"
@@ -351,7 +358,10 @@ export const makeNegotiator = (options: {
           if (sessionError !== undefined) {
             yield* fail(unknown("tracks/new")(sessionError));
           }
-        })
+        }).pipe(
+          Effect.annotateLogs({ sessionId: auth.sessionId }),
+          Effect.withSpan("partytracks.negotiate")
+        )
       )
     ).pipe(
       RequestResolver.batchN(config.maxBatchSize),
@@ -363,6 +373,7 @@ export const makeNegotiator = (options: {
     const pullResolver = RequestResolver.make<PullRequest>((entries) =>
       queue.withPermit(
         Effect.gen(function* () {
+          yield* Effect.annotateCurrentSpan({ sessionId: auth.sessionId });
           const live: Array<Request.Entry<PullRequest>> = [];
           for (const entry of entries) {
             if (Deferred.isDoneUnsafe(entry.request.abandoned)) {
@@ -372,6 +383,12 @@ export const makeNegotiator = (options: {
             }
           }
           if (live.length === 0) return;
+          const only = live.length === 1 ? live[0] : undefined;
+          if (only !== undefined) {
+            yield* Effect.annotateCurrentSpan({
+              trackName: only.request.input.trackName
+            });
+          }
           if (peerConnection.signalingState === "closed") {
             const error = unknown("tracks/new")(
               "The peer connection is closed"
@@ -469,7 +486,10 @@ export const makeNegotiator = (options: {
           if (sessionError !== undefined) {
             yield* fail(unknown("tracks/new")(sessionError));
           }
-        })
+        }).pipe(
+          Effect.annotateLogs({ sessionId: auth.sessionId }),
+          Effect.withSpan("partytracks.negotiate")
+        )
       )
     ).pipe(
       RequestResolver.batchN(config.maxBatchSize),
@@ -481,6 +501,11 @@ export const makeNegotiator = (options: {
     const closeResolver = RequestResolver.make<CloseRequest>((entries) =>
       queue.withPermit(
         Effect.gen(function* () {
+          yield* Effect.annotateCurrentSpan({ sessionId: auth.sessionId });
+          const only = entries.length === 1 ? entries[0] : undefined;
+          if (only !== undefined) {
+            yield* Effect.annotateCurrentSpan({ mid: only.request.mid });
+          }
           const complete = (
             exit: Exit.Exit<void, ApiError | NegotiationOutcomeUnknown>
           ) => {
@@ -560,7 +585,10 @@ export const makeNegotiator = (options: {
             return complete(Exit.fail(result.failure));
           }
           complete(Exit.void);
-        })
+        }).pipe(
+          Effect.annotateLogs({ sessionId: auth.sessionId }),
+          Effect.withSpan("partytracks.negotiate")
+        )
       )
     ).pipe(
       RequestResolver.batchN(config.maxBatchSize),
@@ -602,6 +630,11 @@ export const makeNegotiator = (options: {
       update: (track) =>
         queue.withPermit(
           Effect.gen(function* () {
+            yield* Effect.annotateCurrentSpan({
+              sessionId: auth.sessionId,
+              trackName: track.trackName,
+              mid: track.mid
+            });
             const response = yield* api.updateTracks(auth, [track]);
             const failed = response.tracks?.find(
               (t) => t.errorCode !== undefined
@@ -609,7 +642,10 @@ export const makeNegotiator = (options: {
             if (failed?.errorCode !== undefined) {
               return yield* trackError(failed, failed.errorCode);
             }
-          })
+          }).pipe(
+            Effect.annotateLogs({ sessionId: auth.sessionId }),
+            Effect.withSpan("partytracks.negotiate")
+          )
         )
     };
   });

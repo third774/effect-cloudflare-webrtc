@@ -129,6 +129,8 @@ export const makeSessionManager = (
     });
     const transceivers = yield* PubSub.unbounded<TransceiverEvent>();
     const failedAttempts = yield* Ref.make(0);
+    // The session of the attempt that runs now, for the log of its end.
+    let currentSessionId: string | undefined;
 
     const setState = (next: InternalSessionState) =>
       SubscriptionRef.set(state, next);
@@ -143,6 +145,7 @@ export const makeSessionManager = (
 
     /** Runs one session. It ends only with a failure. */
     const oneSession = Effect.gen(function* () {
+      currentSessionId = undefined;
       const [auth, iceServers] = yield* Effect.all(
         [
           api.newSession,
@@ -152,6 +155,9 @@ export const makeSessionManager = (
         ],
         { concurrency: "unbounded" }
       );
+      currentSessionId = auth.sessionId;
+      yield* Effect.annotateLogsScoped({ sessionId: auth.sessionId });
+      yield* Effect.annotateCurrentSpan({ sessionId: auth.sessionId });
       const scope = yield* Effect.scope;
       const peerConnection = yield* peerConnections.make({
         iceServers: [...iceServers],
@@ -262,9 +268,7 @@ export const makeSessionManager = (
         session,
         connectionState: peerConnection.connectionState
       });
-      yield* Effect.logInfo("The session is open").pipe(
-        Effect.annotateLogs({ sessionId: auth.sessionId })
-      );
+      yield* Effect.logInfo("The session is open");
 
       return yield* Deferred.await(failed).pipe(
         Effect.catch((error) =>
@@ -289,7 +293,8 @@ export const makeSessionManager = (
         ApiAuthRedirect: creationEnd
       }),
       // The peer connection closes here, before the next attempt.
-      Effect.scoped
+      Effect.scoped,
+      Effect.withSpan("partytracks.session")
     );
 
     const attempt = Effect.gen(function* () {
@@ -313,6 +318,12 @@ export const makeSessionManager = (
                 : ""
             }`,
             ended.error
+          ).pipe(
+            Effect.annotateLogs(
+              currentSessionId === undefined
+                ? {}
+                : { sessionId: currentSessionId }
+            )
           );
           yield* setState(
             ended._tag === "PermanentFailure"
