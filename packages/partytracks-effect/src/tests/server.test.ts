@@ -6,6 +6,10 @@ import {
   sessionTokenHeader,
   sessionTokenInvalidCode
 } from "../server/index";
+import {
+  invalidPathCode,
+  pathEscapesSession
+} from "../server/routePartyTracksRequest";
 
 import type { RoutePartyTracksRequestOptions } from "../server/index";
 
@@ -55,6 +59,9 @@ const post = (path: string, body?: unknown, headers: HeadersInit = {}) =>
     headers: { "Content-Type": "application/json", ...headers },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
+
+const http = (method: string, path: string, headers: HeadersInit = {}) =>
+  new Request(`https://example.com${path}`, { method, headers });
 
 async function newSession(
   upstream: ReturnType<typeof makeUpstream>,
@@ -303,5 +310,115 @@ describe("routePartyTracksRequest", () => {
     const upstream = makeUpstream(() => new Response("not json"));
     const response = await route(upstream, post("/partytracks/sessions/new"));
     expect(await response.text()).toBe("not json");
+  });
+
+  it("BUG-54 a path with an encoded slash is refused", async () => {
+    const upstream = makeUpstream(() =>
+      Response.json({ sessionId: "A" }, { status: 201 })
+    );
+    const token = await newSession(upstream);
+    const response = await route(
+      upstream,
+      post(
+        "/partytracks/sessions/A/x%2f..%2f..%2fB/tracks/close",
+        {},
+        { [sessionTokenHeader]: token }
+      )
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      errorCode: invalidPathCode,
+      errorDescription: expect.any(String)
+    });
+    // The check runs with the lock off too.
+    const unlocked = await route(
+      upstream,
+      post(
+        "/partytracks/sessions/A/x%2f..%2f..%2fB/tracks/close",
+        {},
+        { [sessionTokenHeader]: token }
+      ),
+      { lockSessionToInitiator: false }
+    );
+    expect(unlocked.status).toBe(400);
+    // Only the new session went upstream.
+    expect(upstream.requests).toHaveLength(1);
+  });
+
+  it("BUG-54 a path with a dot segment is refused", () => {
+    // `new URL` and `new Request` resolve a dot segment before the route
+    // sees it, so this check is tested directly as a defense.
+    for (const path of [
+      "/sessions/../B/tracks/close",
+      "/sessions/./A/tracks/close",
+      "/sessions/%2e%2e/B/tracks/close",
+      "/sessions/%2E%2E/B/tracks/close",
+      "/sessions/.%2e/B/tracks/close",
+      "/sessions/%2e./B/tracks/close",
+      "/sessions/%2e/B/tracks/close",
+      "/sessions/%2E/A/tracks/close"
+    ]) {
+      expect(pathEscapesSession(path)).toBe(true);
+    }
+    for (const path of [
+      "/sessions/abc/tracks/close",
+      "/sessions/abc",
+      "/sessions/new",
+      "/generate-ice-servers"
+    ]) {
+      expect(pathEscapesSession(path)).toBe(false);
+    }
+  });
+
+  it("BUG-54 a path with an encoded backslash is refused", async () => {
+    const upstream = makeUpstream(() =>
+      Response.json({ sessionId: "A" }, { status: 201 })
+    );
+    const token = await newSession(upstream);
+    for (const segment of ["x%5c..%5cB", "x%5C..%5CB", "x%2F..%2FB"]) {
+      const response = await route(
+        upstream,
+        post(
+          `/partytracks/sessions/A/${segment}/tracks/close`,
+          {},
+          { [sessionTokenHeader]: token }
+        )
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        errorCode: invalidPathCode
+      });
+    }
+    // Only the new session went upstream.
+    expect(upstream.requests).toHaveLength(1);
+    // A literal backslash cannot stay in `url.pathname`, so it is checked
+    // directly.
+    expect(pathEscapesSession("/sessions/A/x\\..\\B/tracks/close")).toBe(true);
+  });
+
+  it("BUG-54 the paths of the client pass", async () => {
+    const upstream = makeUpstream(() =>
+      Response.json({ sessionId: "abc" }, { status: 201 })
+    );
+    const token = await newSession(upstream);
+    const auth = { [sessionTokenHeader]: token };
+    const requests = [
+      http("GET", "/partytracks/generate-ice-servers"),
+      post("/partytracks/sessions/new"),
+      http("GET", "/partytracks/sessions/abc", auth),
+      post("/partytracks/sessions/abc/tracks/new", {}, auth),
+      http("PUT", "/partytracks/sessions/abc/renegotiate", auth),
+      http("PUT", "/partytracks/sessions/abc/tracks/update", auth),
+      http("PUT", "/partytracks/sessions/abc/tracks/close", auth)
+    ];
+    const before = upstream.requests.length;
+    for (const request of requests) {
+      const response = await route(upstream, request, {
+        turnServerAppId: "turn-app",
+        turnServerAppToken: "turn-token"
+      });
+      expect(response.status).toBe(201);
+    }
+    expect(upstream.requests).toHaveLength(before + requests.length);
   });
 });
