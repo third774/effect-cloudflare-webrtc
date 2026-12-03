@@ -3,7 +3,7 @@
 This repository has two workspaces:
 
 - `apps/effect-cloudflare-realtime`: the video call app. It has a Worker, a Durable Object for each room, and a browser UI.
-- `packages/partytracks-effect`: the WebRTC library that the app uses. The app imports its build (`dist`). After you change the package, run `pnpm build:packages` and restart `pnpm dev`.
+- `packages/effect-cloudflare-webrtc`: the WebRTC library that the app uses. The app imports its build (`dist`). After you change the package, run `pnpm build:packages` and restart `pnpm dev`.
 
 ## Validate your changes
 
@@ -19,7 +19,7 @@ pnpm test         # unit tests of the package and the app (Node, Vitest)
 pnpm build        # production build of the package and the app
 ```
 
-For the package only, run these in `packages/partytracks-effect`:
+For the package only, run these in `packages/effect-cloudflare-webrtc`:
 
 ```sh
 pnpm check:format   # oxfmt

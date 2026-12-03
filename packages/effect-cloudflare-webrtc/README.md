@@ -1,4 +1,4 @@
-# partytracks-effect
+# effect-cloudflare-webrtc
 
 The next version of
 [`partytracks`](https://github.com/cloudflare/partykit/tree/main/packages/partytracks), built on
@@ -11,12 +11,12 @@ paths below lose the `-effect` part.
 It does the WebRTC negotiation, the reconnects, the device selection, and
 the mute behavior.
 
-| Entry point                        | For                                              |
-| ---------------------------------- | ------------------------------------------------ |
-| `partytracks-effect/client`        | Applications that do not use Effect.             |
-| `partytracks-effect/react`         | React hooks for the client above.                |
-| `partytracks-effect/server`        | The route that adds the SFU app token.           |
-| `partytracks-effect/effect/client` | Applications that use Effect. All logic is here. |
+| Entry point                              | For                                              |
+| ---------------------------------------- | ------------------------------------------------ |
+| `effect-cloudflare-webrtc/client`        | Applications that do not use Effect.             |
+| `effect-cloudflare-webrtc/react`         | React hooks for the client above.                |
+| `effect-cloudflare-webrtc/server`        | The route that adds the SFU app token.           |
+| `effect-cloudflare-webrtc/effect/client` | Applications that use Effect. All logic is here. |
 
 `effect` (version 4) is a peer dependency of each client entry point.
 
@@ -29,7 +29,7 @@ to a route of your server, and the route adds the token.
 
 ```ts
 import { Hono } from "hono";
-import { routePartyTracksRequest } from "partytracks-effect/server";
+import { routePartyTracksRequest } from "effect-cloudflare-webrtc/server";
 
 const app = new Hono();
 
@@ -62,7 +62,7 @@ import {
   getCamera,
   getMic,
   writable
-} from "partytracks-effect/client";
+} from "effect-cloudflare-webrtc/client";
 
 const partyTracks = createPartyTracks(); // prefix: "/partytracks"
 const mic = getMic();
@@ -168,7 +168,7 @@ import {
   usePulledTrack,
   usePushedTrack,
   useReadable
-} from "partytracks-effect/react";
+} from "effect-cloudflare-webrtc/react";
 
 function RemoteVideo({ metadata }: { metadata: TrackMetadata | undefined }) {
   const { track, state } = usePulledTrack(partyTracks, metadata, {
@@ -194,7 +194,7 @@ Make the client and the devices outside the components, or in a context.
 ```ts
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { Mic, PartyTracks } from "partytracks-effect/effect/client";
+import { Mic, PartyTracks } from "effect-cloudflare-webrtc/effect/client";
 
 const program = Effect.gen(function* () {
   const partyTracks = yield* PartyTracks;

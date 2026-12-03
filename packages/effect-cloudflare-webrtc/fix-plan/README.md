@@ -1,4 +1,4 @@
-# Fix plan for the open issues of `partytracks-effect`
+# Fix plan for the open issues of `effect-cloudflare-webrtc`
 
 The open issues are BUG-34 to BUG-57 in Part 2 of
 [`wiki/02-known-issues.md`](../wiki/02-known-issues.md). The Part 1 issues

@@ -2,7 +2,7 @@ packages:
   - apps/*
   - packages/*
 
-# partytracks-effect cleans `dist` before its build and formats the
+# effect-cloudflare-webrtc cleans `dist` before its build and formats the
 # declarations after it.
 enablePrePostScripts: true
 

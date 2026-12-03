@@ -8,7 +8,7 @@ the two files do not agree.
 - The manager gives you a worktree directory in your prompt, for example
   `/Users/kkipp/temp/effect-calls-worktrees/T03`. It has its own branch
   (`fix/T03-...`). Do all edits, tests, and commits there.
-- The package is `packages/partytracks-effect` inside that worktree. All
+- The package is `packages/effect-cloudflare-webrtc` inside that worktree. All
   paths in the task files are relative to that package, unless they start
   with `/`.
 - Do not edit `/Users/kkipp/temp/effect-calls` (the main checkout). Other
@@ -19,7 +19,7 @@ the two files do not agree.
 ## What to read
 
 - The bug text: Part 2 of
-  `/Users/kkipp/temp/effect-calls/packages/partytracks-effect/wiki/02-known-issues.md`
+  `/Users/kkipp/temp/effect-calls/packages/effect-cloudflare-webrtc/wiki/02-known-issues.md`
   (read it from this absolute path; your worktree can have an older copy).
   Search for the heading `#### BUG-nn`.
 - The line numbers in that page refer to commit `69879b2`. Your branch can
@@ -75,7 +75,7 @@ the two files do not agree.
 
 ## Checks before you finish
 
-Run these in `packages/partytracks-effect` of your worktree. All must pass.
+Run these in `packages/effect-cloudflare-webrtc` of your worktree. All must pass.
 
 ```sh
 npx vitest --no-watch
@@ -89,7 +89,7 @@ root of the worktree one time.
 
 ## Commit
 
-- Commit on your branch. Message: `fix(partytracks-effect): BUG-nn <short
+- Commit on your branch. Message: `fix(effect-cloudflare-webrtc): BUG-nn <short
 summary>`. One commit for each bug is good. One commit for the task is
   also permitted.
 - Do not commit files outside "Files you own", except fakes and helpers as

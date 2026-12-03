@@ -11,7 +11,7 @@ import {
   type SourceError,
   type TrackMetadata,
   type TransformFailed
-} from "partytracks-effect/effect/client"
+} from "effect-cloudflare-webrtc/effect/client"
 
 export const MediaDevice = Schema.Struct({
   deviceId: Schema.String,

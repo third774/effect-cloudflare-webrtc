@@ -5,7 +5,7 @@ tests on a real SFU with the two APIs). Checkpoints B and C are ready for
 you. The replacement of `partytracks` is not started: it needs your
 approval.**
 
-This plan builds `partytracks-effect` in 18 phases with three checkpoints. It
+This plan builds `effect-cloudflare-webrtc` in 18 phases with three checkpoints. It
 uses the decisions of [06](./06-open-questions.md) and the rules of
 [04](./04-api-effect.md).
 
@@ -110,7 +110,7 @@ Safari assumption of spike S-1 is examined with real use.
 **Checkpoint C: your approval.** You use the fixtures and read the README.
 After your approval, the last step replaces the package:
 
-1. Move `packages/partytracks-effect` to `packages/partytracks`. The wiki and
+1. Move `packages/effect-cloudflare-webrtc` to `packages/partytracks`. The wiki and
    the spikes move with it or are removed, as you decide.
 2. Remove `rxjs` and the old source code.
 3. Add a changeset. The API changes are breaking.
@@ -190,7 +190,7 @@ Decided on 2026-12-02.
 | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | P-1 | Use `@effect/vitest` with Vitest 5 in this package only. This works: the package has its own Vitest 5, and the other packages stay on Vitest 4.1.5. `check:repo` ignores this one version difference. |
 | P-2 | The SFU app for the live tests is made with the `cf` CLI. Its ID and token are in `live/.env`, which git ignores.                                                                                     |
-| P-3 | `partytracks-effect` is `private` and is ignored by changesets until the replacement.                                                                                                                 |
+| P-3 | `effect-cloudflare-webrtc` is `private` and is ignored by changesets until the replacement.                                                                                                           |
 | P-4 | You make the commits. I make none.                                                                                                                                                                    |
 
 ## 7. Progress
@@ -320,7 +320,7 @@ skipped there.
 How to run:
 
 ```sh
-cd packages/partytracks-effect
+cd packages/effect-cloudflare-webrtc
 npm run check:test   # unit tests
 npm run size         # bundle size
 npm run check:browser  # browser tests of the fallback tracks

@@ -22,8 +22,8 @@
 		"@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@main",
 		"cloudflare-effect-tracer": "^0.3.0",
 		"effect": "4.2.0",
+		"effect-cloudflare-webrtc": "workspace:*",
 		"good-grid": "^1.1.5",
-		"partytracks-effect": "workspace:*",
 		"webrtc-adapter": "^9.0.6"
 	},
 	"imports": {

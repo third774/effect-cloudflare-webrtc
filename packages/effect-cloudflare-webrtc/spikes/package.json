@@ -1,8 +1,8 @@
 {
-  "name": "partytracks-effect-spikes",
+  "name": "effect-cloudflare-webrtc-spikes",
   "private": true,
   "type": "module",
-  "description": "Throwaway experiments for the partytracks-effect design. Not a workspace package.",
+  "description": "Throwaway experiments for the effect-cloudflare-webrtc design. Not a workspace package.",
   "dependencies": {
     "effect": "4.1.7",
     "esbuild": "^0.25.0",

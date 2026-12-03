@@ -4,7 +4,7 @@ This page has two parts:
 
 - [Part 1](#part-1-the-rxjs-implementation): issues in the RxJS
   implementation (BUG-01 to BUG-33). The new version must not copy them.
-- [Part 2](#part-2-partytracks-effect): issues in `partytracks-effect`
+- [Part 2](#part-2-effect-cloudflare-webrtc): issues in `effect-cloudflare-webrtc`
   (BUG-34 and higher). They are open until they are fixed.
 
 Confidence:
@@ -289,13 +289,13 @@ build variable.
   track list of the request (a transceiver added while a different batch is
   in the queue). The SFU behavior for this condition is not known.
 
-## Part 2: partytracks-effect
+## Part 2: effect-cloudflare-webrtc
 
-These issues were found in a review of `packages/partytracks-effect` at
+These issues were found in a review of `packages/effect-cloudflare-webrtc` at
 commit `69879b2` on 2026-12-02. Four reviewers compared the code with this
 wiki. A separate check of the source confirmed each entry. "Probe" means that
 a test script outside the repository also showed the defect. Line numbers
-refer to commit `69879b2`. Paths are relative to `packages/partytracks-effect`.
+refer to commit `69879b2`. Paths are relative to `packages/effect-cloudflare-webrtc`.
 
 Each fixed entry starts with "Fixed in `<commit>`" and the names of the tests
 that cover it. BUG-50 is deferred. BUG-56 was examined on a real SFU and is

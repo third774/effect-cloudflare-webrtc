@@ -1,12 +1,12 @@
 # Spikes
 
-Throwaway experiments for the `partytracks-effect` design. The results are in
+Throwaway experiments for the `effect-cloudflare-webrtc` design. The results are in
 [`../wiki/07-spike-results.md`](../wiki/07-spike-results.md).
 
 This folder is not a workspace package. It has its own `node_modules`.
 
 ```sh
-cd packages/partytracks-effect/spikes
+cd packages/effect-cloudflare-webrtc/spikes
 npm install
 npx playwright install chromium webkit firefox
 

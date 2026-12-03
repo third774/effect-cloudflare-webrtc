@@ -1,5 +1,5 @@
 {
-  "name": "partytracks-effect",
+  "name": "effect-cloudflare-webrtc",
   "version": "0.0.0",
   "private": true,
   "description": "The next version of partytracks, built on Effect. In development.",
@@ -46,7 +46,7 @@
   "repository": {
     "type": "git",
     "url": "git://github.com/third774/effect-calls.git",
-    "directory": "packages/partytracks-effect"
+    "directory": "packages/effect-cloudflare-webrtc"
   },
   "files": [
     "dist",

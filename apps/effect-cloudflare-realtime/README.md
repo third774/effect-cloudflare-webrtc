@@ -2,7 +2,7 @@
 
 A video conferencing app on Cloudflare. Each room is its own Durable Object,
 audio and video go through Cloudflare Realtime (SFU) with
-[`partytracks-effect`](../../packages/partytracks-effect), the browser UI is
+[`effect-cloudflare-webrtc`](../../packages/effect-cloudflare-webrtc), the browser UI is
 built with [Effect UI](https://ui.effect.website/), and the Worker and the
 Durable Object run Effect programs. Each room is an
 [Effect Cluster](https://effect.website/docs/v4/api/platform-cloudflare/CloudflareCluster)
@@ -41,7 +41,7 @@ Browser (Effect UI)                     Worker (Effect HttpRouter)
   (`RoomHandlers.ts`), the model and reducer (`RoomModel.ts`), the store
   (`RoomStore.ts`) and the sockets and storage (`RoomServices.ts`).
 - `src/client/media/Media.ts` – the one service that talks to the Effect API
-  of `partytracks-effect` (devices, push, pull, audio sink). Components see
+  of `effect-cloudflare-webrtc` (devices, push, pull, audio sink). Components see
   Schema data only.
   `mounts.ts` attaches tracks to `<video>` and `<audio>` elements.
 - `src/client/room/RoomConnection.ts` – the room WebSocket as an Effect
@@ -187,13 +187,13 @@ Then, from the repository root:
 
 ```sh
 pnpm install
-pnpm dev          # builds partytracks-effect, then cf dev at http://localhost:5173
-pnpm typecheck    # partytracks-effect, the Worker and the browser code
-pnpm test         # partytracks-effect, the reducer, the entity handlers and the resume handshake (Node)
+pnpm dev          # builds effect-cloudflare-webrtc, then cf dev at http://localhost:5173
+pnpm typecheck    # effect-cloudflare-webrtc, the Worker and the browser code
+pnpm test         # effect-cloudflare-webrtc, the reducer, the entity handlers and the resume handshake (Node)
 node apps/effect-cloudflare-realtime/scripts/room-check.mjs basic   # presence rules against the running dev server
 ```
 
-The app imports the build of `packages/partytracks-effect` (its `dist`
+The app imports the build of `packages/effect-cloudflare-webrtc` (its `dist`
 folder). After a change to the package, run `pnpm build:packages` and
 restart `pnpm dev`.
 

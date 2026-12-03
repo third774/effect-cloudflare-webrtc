@@ -25,12 +25,12 @@ importers:
       effect:
         specifier: 4.2.0
         version: 4.2.0
+      effect-cloudflare-webrtc:
+        specifier: workspace:*
+        version: link:../../packages/effect-cloudflare-webrtc
       good-grid:
         specifier: ^1.1.5
         version: 1.1.5
-      partytracks-effect:
-        specifier: workspace:*
-        version: link:../../packages/partytracks-effect
       webrtc-adapter:
         specifier: ^9.0.6
         version: 9.0.6
@@ -51,7 +51,7 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@25.9.12)(jsdom@29.1.1)(vite@8.4.0(@types/node@25.9.12)(esbuild@0.28.2)(tsx@4.23.15))
 
-  packages/partytracks-effect:
+  packages/effect-cloudflare-webrtc:
     devDependencies:
       '@effect/vitest':
         specifier: 4.2.0
