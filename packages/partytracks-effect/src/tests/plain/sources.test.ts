@@ -35,6 +35,24 @@ const collect = <A>(readable: {
 const labels = (tracks: ReadonlyArray<MediaStreamTrack | undefined>) =>
   tracks.map((track) => track?.label);
 
+class FakeAudioElement extends EventTarget implements AudioSinkElement {
+  srcObject: MediaProvider | null = null;
+  sinkIds: string[] = [];
+  play(): Promise<void> {
+    this.dispatchEvent(new Event("playing"));
+    return Promise.resolve();
+  }
+  setSinkId(sinkId: string): Promise<void> {
+    this.sinkIds.push(sinkId);
+    return Promise.resolve();
+  }
+}
+
+const playing = (element: FakeAudioElement): string[] =>
+  element.srcObject instanceof FakeMediaStream
+    ? element.srcObject.getTracks().map((track) => track.label)
+    : [];
+
 describe("plain media sources", () => {
   it("DEV-03 getMic does not read from the browser until a value has a subscriber", async () => {
     const { media, getMic } = setup();
@@ -205,38 +223,102 @@ describe("plain media sources", () => {
 
   it("SINK-01 SINK-02 the audio sink plays the track of a Readable until it is removed", async () => {
     const { createAudioSink } = setup();
-    class Element extends EventTarget implements AudioSinkElement {
-      srcObject: MediaProvider | null = null;
-      sinkIds: string[] = [];
-      play(): Promise<void> {
-        this.dispatchEvent(new Event("playing"));
-        return Promise.resolve();
-      }
-      setSinkId(sinkId: string): Promise<void> {
-        this.sinkIds.push(sinkId);
-        return Promise.resolve();
-      }
-    }
-    const element = new Element();
-    const playing = (): string[] =>
-      element.srcObject instanceof FakeMediaStream
-        ? element.srcObject.getTracks().map((track) => track.label)
-        : [];
+    const element = new FakeAudioElement();
     const sink = createAudioSink({ audioElement: element });
     expect(sink.isSinkIdSupported).toBe(true);
     const track = writable<MediaStreamTrack | undefined>(undefined);
     const detach = sink.attach(track);
     track.set(new FakeMediaStreamTrack("audio", "first"));
-    await until(() => playing()[0] === "first");
+    await until(() => playing(element)[0] === "first");
     track.set(new FakeMediaStreamTrack("audio", "second"));
-    await until(() => playing()[0] === "second");
-    expect(playing()).toEqual(["second"]);
+    await until(() => playing(element)[0] === "second");
+    expect(playing(element)).toEqual(["second"]);
 
     await sink.setSinkId("speaker");
     expect(element.sinkIds).toEqual(["speaker"]);
     detach();
-    await until(() => playing().length === 0);
+    await until(() => playing(element).length === 0);
     await sink.dispose();
     expect(element.srcObject).toBeNull();
+  });
+
+  it("BUG-51 dispose closes the attachments", async () => {
+    const { createAudioSink } = setup();
+    const element = new FakeAudioElement();
+    const sink = createAudioSink({ audioElement: element });
+    const track = writable<MediaStreamTrack | undefined>(undefined);
+    sink.attach(track);
+    track.set(new FakeMediaStreamTrack("audio", "A"));
+    await until(() => playing(element)[0] === "A");
+
+    await sink.dispose();
+    expect(element.srcObject).toBeNull();
+    track.set(new FakeMediaStreamTrack("audio", "B"));
+    await sleep(10);
+    expect(element.srcObject).toBeNull();
+  });
+
+  it("BUG-51 detach after dispose does not change the element", async () => {
+    const { createAudioSink } = setup();
+    const element = new FakeAudioElement();
+    const sink = createAudioSink({ audioElement: element });
+    const track = writable<MediaStreamTrack | undefined>(undefined);
+    const detach = sink.attach(track);
+    track.set(new FakeMediaStreamTrack("audio", "A"));
+    await until(() => playing(element)[0] === "A");
+
+    await sink.dispose();
+    detach();
+    await sleep(10);
+    expect(element.srcObject).toBeNull();
+  });
+
+  it("BUG-51 attach after dispose does nothing", async () => {
+    const { createAudioSink } = setup();
+    const element = new FakeAudioElement();
+    const sink = createAudioSink({ audioElement: element });
+    await sink.dispose();
+
+    const track = writable<MediaStreamTrack | undefined>(undefined);
+    const detach = sink.attach(track);
+    track.set(new FakeMediaStreamTrack("audio", "A"));
+    await sleep(10);
+    expect(element.srcObject).toBeNull();
+    detach();
+    await sleep(10);
+    expect(element.srcObject).toBeNull();
+  });
+
+  it("BUG-51 attach and dispose before the handle is ready do nothing", async () => {
+    const { createAudioSink } = setup();
+    const element = new FakeAudioElement();
+    const sink = createAudioSink({ audioElement: element });
+    const disposing = sink.dispose();
+
+    const track = writable<MediaStreamTrack | undefined>(undefined);
+    const detach = sink.attach(track);
+    track.set(new FakeMediaStreamTrack("audio", "A"));
+    await disposing;
+    await sleep(10);
+    expect(element.srcObject).toBeNull();
+    detach();
+    await sleep(10);
+    expect(element.srcObject).toBeNull();
+  });
+
+  it("BUG-51 dispose closes the transforms", async () => {
+    const { getMic } = setup();
+    const signals: AbortSignal[] = [];
+    const mic = getMic({ broadcasting: true });
+    const tracks = collect(mic.broadcastTrack);
+    await until(() => tracks.seen.at(-1)?.label === "Built-in");
+    mic.addTransform(async (track, { signal }) => {
+      signals.push(signal);
+      return new FakeMediaStreamTrack("audio", `blur(${track.label})`);
+    });
+    await until(() => tracks.seen.at(-1)?.label === "blur(Built-in)");
+
+    await mic.dispose();
+    await until(() => signals[0]?.aborted === true);
   });
 });

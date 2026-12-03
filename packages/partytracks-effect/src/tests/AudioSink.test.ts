@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as AudioSink from "../effect/client/AudioSink";
@@ -221,6 +223,41 @@ describe("AudioSink", () => {
             ? seen.stream.getTracks()
             : undefined
         ).toEqual([]);
+      }).pipe(Effect.provide(media.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-51 the Effect AudioSink does not write to the element after its scope closes",
+    () => {
+      const media = new FakeMediaBackend();
+      const element = new FakeAudioElement();
+      return Effect.gen(function* () {
+        const queue = yield* Queue.unbounded<MediaStreamTrack>();
+        const sinkScope = yield* Scope.make();
+        const attachScope = yield* Scope.make();
+        const sink = yield* AudioSink.make({ audioElement: element }).pipe(
+          Scope.provide(sinkScope)
+        );
+        yield* sink
+          .attach(Stream.fromQueue(queue))
+          .pipe(Scope.provide(attachScope));
+        yield* Queue.offer(queue, audio("a"));
+        yield* eventually(() => element.tracks()[0] === "a");
+
+        yield* Scope.close(sinkScope, Exit.void);
+        expect(element.srcObject).toBeNull();
+        const assignments = element.assignments;
+
+        // The attach scope lives longer than the sink.
+        yield* Queue.offer(queue, audio("b"));
+        yield* advance(2);
+        expect(element.assignments).toBe(assignments);
+        expect(element.srcObject).toBeNull();
+
+        yield* Scope.close(attachScope, Exit.void);
+        expect(element.assignments).toBe(assignments);
+        expect(element.srcObject).toBeNull();
       }).pipe(Effect.provide(media.layer));
     }
   );
