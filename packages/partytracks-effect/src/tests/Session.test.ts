@@ -4,6 +4,7 @@ import * as Exit from "effect/Exit";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { PartyTracks } from "../effect/client/PartyTracks";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
@@ -321,6 +322,139 @@ describe("Session", () => {
           error: { _tag: "ApiTransportError" }
         });
         expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect("BUG-35 an unauthorized sessions/new gives Failed", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      env.sfu.respondAlways("/sessions/new", {
+        status: 401,
+        body: { errorCode: "unauthorized" }
+      });
+      const partyTracks = yield* useSession;
+      const failed = yield* waitForTag("Failed");
+      expect(failed.error).toMatchObject({
+        _tag: "ApiResponseError",
+        status: 401,
+        errorCode: "unauthorized"
+      });
+      expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(1);
+      yield* TestClock.adjust("60 seconds");
+      yield* advance(0);
+      expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(1);
+      expect(tag(yield* partyTracks.session.get)).toBe("Failed");
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect("BUG-35 a not_found of the ICE server request gives Failed", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      env.sfu.respondAlways("/generate-ice-servers", {
+        status: 404,
+        body: { errorCode: "not_found" }
+      });
+      const partyTracks = yield* useSession;
+      const failed = yield* waitForTag("Failed");
+      expect(failed.error).toMatchObject({
+        _tag: "ApiResponseError",
+        status: 404,
+        errorCode: "not_found"
+      });
+      expect(env.sfu.requestsTo("/generate-ice-servers")).toHaveLength(1);
+      yield* TestClock.adjust("60 seconds");
+      yield* advance(0);
+      expect(env.sfu.requestsTo("/generate-ice-servers")).toHaveLength(1);
+      expect(tag(yield* partyTracks.session.get)).toBe("Failed");
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect("BUG-35 a 503 of sessions/new is tried again", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      env.sfu.respondAlways("/sessions/new", { status: 503, body: {} });
+      yield* useSession;
+      const reconnecting = yield* waitForTag("Reconnecting");
+      expect(reconnecting).toMatchObject({
+        attempt: 1,
+        error: { _tag: "ApiResponseError", status: 503 }
+      });
+      yield* advance(260);
+      expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect(
+    "BUG-35 after Failed and the idle time, a new push starts a new session",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const partyTracks = yield* PartyTracks;
+        env.sfu.respondAlways("/sessions/new", {
+          status: 401,
+          body: { errorCode: "unauthorized" }
+        });
+        const scope = yield* Scope.make();
+        yield* partyTracks.push(Stream.never).pipe(Scope.provide(scope));
+        yield* waitForTag("Failed");
+        yield* Scope.close(scope, Exit.void);
+        yield* advance(5100);
+        expect(tag(yield* partyTracks.session.get)).toBe("Idle");
+        env.sfu.reset();
+        yield* partyTracks.push(Stream.never);
+        yield* waitForTag("Open");
+        expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
+        expect(env.peerConnections.created).toHaveLength(1);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-37 a session that connects and disconnects is not stable",
+    () => {
+      const env = makeTestEnvironment({ sessionStableAfter: "10 seconds" });
+      return Effect.gen(function* () {
+        yield* useSession;
+        yield* waitForTag("Open");
+        const first = env.peerConnections.latest();
+        first.setConnectionState("connected");
+        yield* advance(5000);
+        first.setConnectionState("disconnected");
+        yield* advance(5);
+        first.setConnectionState("connected");
+        yield* advance(6000);
+        first.setConnectionState("failed");
+        const reconnecting = yield* waitForTag("Reconnecting");
+        expect(reconnecting).toMatchObject({ attempt: 1 });
+        // The first delay of the policy: 250 ms.
+        yield* advance(260);
+        expect(env.peerConnections.created).toHaveLength(2);
+        // The second session fails at once, so the delay is the second one.
+        env.peerConnections.latest().setConnectionState("failed");
+        yield* advance(260);
+        expect(env.peerConnections.created).toHaveLength(2);
+        yield* advance(250);
+        expect(env.peerConnections.created).toHaveLength(3);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-37 a session connected for sessionStableAfter is stable",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const partyTracks = yield* useSession;
+        yield* waitForTag("Open");
+        const first = env.peerConnections.latest();
+        first.setConnectionState("connected");
+        yield* advance(10_000);
+        first.setConnectionState("failed");
+        yield* advance(5);
+        // No delay: the new session is made immediately.
+        expect(env.peerConnections.created).toHaveLength(2);
+        expect(tag(yield* partyTracks.session.get)).toBe("Open");
       }).pipe(Effect.provide(env.layer));
     }
   );
