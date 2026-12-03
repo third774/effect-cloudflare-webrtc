@@ -226,7 +226,13 @@ export const resilientTrack = (
             outcome: Option.getOrElse(outcome, (): Outcome => "next"),
             usedMillis: endedAt - startedAt
           } satisfies AttemptResult;
-        }).pipe(Effect.scoped);
+        }).pipe(
+          Effect.annotateLogs({ kind, deviceId: device.deviceId }),
+          Effect.scoped,
+          Effect.withSpan("partytracks.acquire", {
+            attributes: { kind, deviceId: device.deviceId }
+          })
+        );
 
       let tried: ReadonlyArray<MediaDeviceInfo> = [];
       while (true) {

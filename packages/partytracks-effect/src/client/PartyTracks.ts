@@ -197,13 +197,28 @@ export function createPartyTracksFromLayer(
 
   const maxHistory = Math.max(1, options.maxApiHistory ?? 100);
   const history: ApiHistoryEntry[] = [];
+  // One error for each series of redirects. A response that is not a
+  // redirect starts the next series.
+  let loggedAuthRedirect = false;
   whenReady((service) =>
     forward(runtime, service.apiEvents, (entry) => {
       history.push(entry);
       if (history.length > maxHistory) history.shift();
+      if (entry.type !== "response") return;
       // With `redirect: "manual"`, a redirect has status 0.
-      if (entry.type === "response" && entry.status === 0) {
-        options.onAuthRedirect?.();
+      if (entry.status !== 0) {
+        loggedAuthRedirect = false;
+        return;
+      }
+      if (options.onAuthRedirect !== undefined) {
+        options.onAuthRedirect();
+      } else if (!loggedAuthRedirect) {
+        loggedAuthRedirect = true;
+        runtime.runFork(
+          Effect.logError(
+            "The request was redirected and no onAuthRedirect handler is set"
+          ).pipe(Effect.annotateLogs({ endpoint: entry.endpoint }))
+        );
       }
     })
   );
