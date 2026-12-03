@@ -1,0 +1,222 @@
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+
+import { DevicesExhausted } from "./Errors";
+import { MediaDevices, sameDevice, sameDeviceList } from "./MediaDevices";
+
+import type { SourceError } from "./Errors";
+
+export interface ResilientTrackOptions {
+  readonly kind: "audioinput" | "videoinput";
+  /**
+   * The devices in the sequence in which they are tried. Default: the
+   * device list of the browser.
+   */
+  readonly devicePriority?: Stream.Stream<ReadonlyArray<MediaDeviceInfo>>;
+  /**
+   * `deviceId` and `groupId` are not permitted, because each device is
+   * tried until one gives a healthy track.
+   */
+  readonly constraints?: Omit<MediaTrackConstraints, "deviceId" | "groupId">;
+  /** Called for each device that gives a track that is not healthy. */
+  readonly onDeviceFailure?: (device: MediaDeviceInfo) => Effect.Effect<void>;
+  /**
+   * Called with the device that the user selected in the browser, when the
+   * request had no device. This occurs before the permission is given.
+   */
+  readonly onUnconstrainedDeviceSelection?: (
+    device: MediaDeviceInfo
+  ) => Effect.Effect<void>;
+}
+
+/** A track is healthy when it is live and not muted. */
+export const trackIsHealthy = (track: MediaStreamTrack) =>
+  !track.muted && track.readyState === "live";
+
+// Device changes come in groups, for example one for the microphone and one
+// for the speaker of a headset.
+const listChangeDelay = Duration.millis(50);
+
+type Outcome =
+  /** Try the next device of the list. */
+  | "next"
+  /** Acquire the same device again. */
+  | "again"
+  /** Start again from the top of the list. */
+  | "restart";
+
+/**
+ * A track from the first device of the list that gives a healthy track.
+ *
+ * - A device that is not found, is in use, or gives a track that is not
+ *   healthy is skipped.
+ * - When the track ends, the next device is tried.
+ * - When the track becomes muted, or is not healthy when the page becomes
+ *   visible, the same device is acquired again.
+ * - When the list changes and its first device is not the active device,
+ *   the devices are tried again from the top.
+ *
+ * The stream fails with `DevicesExhausted` when no device is left, and with
+ * `MediaAccessError` for all other browser errors, for example
+ * `NotAllowedError`.
+ *
+ * The stream is not shared. Each run acquires a device.
+ */
+export const resilientTrack = (
+  options: ResilientTrackOptions
+): Stream.Stream<MediaStreamTrack, SourceError, MediaDevices> =>
+  Stream.callback<MediaStreamTrack, SourceError, MediaDevices>((queue) =>
+    Effect.gen(function* () {
+      const media = yield* MediaDevices;
+      const { kind, constraints = {} } = options;
+
+      const priority = yield* SubscriptionRef.make(
+        Option.none<ReadonlyArray<MediaDeviceInfo>>()
+      );
+      yield* (options.devicePriority ?? media.devices).pipe(
+        Stream.map((list) => list.filter((device) => device.kind === kind)),
+        Stream.changesWith(sameDeviceList),
+        Stream.runForEach((list) =>
+          SubscriptionRef.set(priority, Option.some(list))
+        ),
+        Effect.forkScoped
+      );
+      const lists = SubscriptionRef.changes(priority).pipe(
+        Stream.filter(Option.isSome),
+        Stream.map((list) => list.value)
+      );
+      const currentList = Stream.runHead(lists).pipe(
+        Effect.map(Option.getOrElse((): ReadonlyArray<MediaDeviceInfo> => []))
+      );
+
+      const request = (device: MediaDeviceInfo): MediaStreamConstraints => {
+        const track: MediaTrackConstraints = {
+          ...constraints,
+          ...(device.deviceId === ""
+            ? {}
+            : { deviceId: { exact: device.deviceId } }),
+          ...(device.groupId === ""
+            ? {}
+            : { groupId: { exact: device.groupId } })
+        };
+        return kind === "videoinput" ? { video: track } : { audio: track };
+      };
+
+      /** The device that the browser used for a request with no device. */
+      const reportSelection = (track: MediaStreamTrack) =>
+        Effect.gen(function* () {
+          const report = options.onUnconstrainedDeviceSelection;
+          if (report === undefined) return;
+          const settings = track.getSettings();
+          const all = yield* media.enumerateDevices.pipe(
+            Effect.catch(() => Effect.succeed([]))
+          );
+          const selected = all.find(
+            (device) =>
+              device.kind === kind &&
+              device.deviceId !== "" &&
+              device.deviceId === settings.deviceId &&
+              (settings.groupId === undefined ||
+                device.groupId === settings.groupId)
+          );
+          if (selected !== undefined) yield* report(selected);
+        });
+
+      const attempt = (
+        device: MediaDeviceInfo,
+        usedList: ReadonlyArray<MediaDeviceInfo>
+      ) =>
+        Effect.gen(function* () {
+          yield* Effect.logDebug(`Requesting the device "${device.label}"`);
+          const stream = yield* media.getUserMedia(request(device)).pipe(
+            Effect.map(Option.some),
+            Effect.catchIf(
+              (error) =>
+                error.errorName === "NotFoundError" ||
+                // The device is in use. This is frequent on Windows.
+                error.errorName === "NotReadableError",
+              () => Effect.succeed(Option.none<MediaStream>())
+            )
+          );
+          if (Option.isNone(stream)) {
+            yield* Effect.logDebug(
+              `The device "${device.label}" is not available`
+            );
+            return "next";
+          }
+          yield* Effect.logDebug(`The device "${device.label}" gave a track`);
+          const [track] =
+            kind === "videoinput"
+              ? stream.value.getVideoTracks()
+              : stream.value.getAudioTracks();
+          if (track === undefined) return "next";
+          if (!trackIsHealthy(track)) {
+            yield* Effect.logDebug(
+              `The track of the device "${device.label}" is not healthy`
+            );
+            if (options.onDeviceFailure !== undefined) {
+              yield* options.onDeviceFailure(device);
+            }
+            return "next";
+          }
+          if (device.deviceId === "" && device.groupId === "") {
+            yield* reportSelection(track);
+          }
+          // The listeners are added before the track is given, so that no
+          // event of the track is lost.
+          const trackEvents = yield* Queue.unbounded<Outcome>();
+          const listen = (type: string, outcome: Outcome) =>
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                const listener = () => {
+                  Queue.offerUnsafe(trackEvents, outcome);
+                };
+                track.addEventListener(type, listener);
+                return listener;
+              }),
+              (listener) =>
+                Effect.sync(() => track.removeEventListener(type, listener))
+            );
+          yield* listen("ended", "next");
+          yield* listen("mute", "again");
+          yield* Queue.offer(queue, track);
+
+          const activeDeviceId =
+            track.getSettings().deviceId ?? device.deviceId;
+          const notHealthy = media.pageVisible.pipe(
+            Stream.filter(() => !trackIsHealthy(track)),
+            Stream.map((): Outcome => "again")
+          );
+          const listChanged = lists.pipe(
+            Stream.debounce(listChangeDelay),
+            Stream.filter(
+              (list) =>
+                !sameDeviceList(list, usedList) &&
+                !(list[0]?.deviceId === activeDeviceId && trackIsHealthy(track))
+            ),
+            Stream.map((): Outcome => "restart")
+          );
+          const outcome = yield* Stream.mergeAll(
+            [Stream.fromQueue(trackEvents), notHealthy, listChanged],
+            { concurrency: "unbounded" }
+          ).pipe(Stream.runHead);
+          return Option.getOrElse(outcome, (): Outcome => "next");
+        }).pipe(Effect.scoped);
+
+      let tried: ReadonlyArray<MediaDeviceInfo> = [];
+      while (true) {
+        const list = yield* currentList;
+        const device = list.find(
+          (candidate) => !tried.some((item) => sameDevice(item, candidate))
+        );
+        if (device === undefined) return yield* new DevicesExhausted({ kind });
+        let outcome: Outcome = yield* attempt(device, list);
+        while (outcome === "again") outcome = yield* attempt(device, list);
+        tried = outcome === "restart" ? [] : [...tried, device];
+      }
+    })
+  );

@@ -1,0 +1,53 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["react", "jsx-a11y", "typescript", "react-hooks"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "no-explicit-any": "off",
+    "no-unused-expressions": "off",
+    "no-this-alias": "off",
+    "no-non-null-assertion": "off",
+    "no-redeclare": "off",
+    "react-hooks/exhaustive-deps": "warn",
+    "jsx-a11y/no-autofocus": "off",
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_"
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["src/**"],
+      "rules": {
+        "no-explicit-any": "error",
+        "no-non-null-assertion": "error",
+        "typescript/consistent-type-assertions": [
+          "error",
+          { "assertionStyle": "never" }
+        ],
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "effect",
+                "message": "Import the module directly, for example \"effect/Effect\". The barrel makes bundles about three times larger with esbuild."
+              },
+              {
+                "name": "effect/http",
+                "message": "Import the module directly, for example \"effect/http/HttpClient\"."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "ignorePatterns": ["dist", "**/*.d.ts", "node_modules"]
+}

@@ -1,0 +1,206 @@
+import { type PublishedTracks, type TrackRef } from "#domain/Protocol"
+import { Context, Effect, FiberMap, Layer, Schema, Stream } from "effect"
+import {
+  AudioSink,
+  Camera,
+  type MediaDevice as InputDevice,
+  MediaDevices,
+  Mic,
+  PartyTracks,
+  Screenshare,
+  type SourceError,
+  type TrackMetadata,
+  type TransformFailed
+} from "partytracks-effect/effect/client"
+
+export const MediaDevice = Schema.Struct({
+  deviceId: Schema.String,
+  label: Schema.String
+})
+export type MediaDevice = typeof MediaDevice.Type
+
+// What the browser is capturing and sending right now. It comes from the
+// devices, so a component reads it from a Subscription and never sets it.
+export const LocalMedia = Schema.Struct({
+  microphoneOn: Schema.Boolean,
+  cameraOn: Schema.Boolean,
+  screensharing: Schema.Boolean,
+  microphones: Schema.Array(MediaDevice),
+  cameras: Schema.Array(MediaDevice),
+  microphoneId: Schema.NullOr(Schema.String),
+  cameraId: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String)
+})
+export type LocalMedia = typeof LocalMedia.Type
+
+export type LocalSource = "camera" | "screen"
+
+const toTrackRef = (metadata: TrackMetadata): TrackRef => ({
+  sessionId: metadata.sessionId,
+  trackName: metadata.trackName
+})
+
+const trackKey = (track: TrackRef) => `${track.sessionId}/${track.trackName}`
+
+const toDevices = (devices: ReadonlyArray<MediaDeviceInfo>): ReadonlyArray<MediaDevice> =>
+  devices
+    .filter((device) => device.deviceId !== "")
+    .map((device, index) => ({
+      deviceId: device.deviceId,
+      label: device.label === "" ? `Device ${index + 1}` : device.label
+    }))
+
+const describeError = (error: SourceError | TransformFailed): string => {
+  switch (error._tag) {
+    case "MediaAccessError":
+      return error.errorName === "NotAllowedError"
+        ? "The browser blocked access to your camera or microphone."
+        : error.message
+    case "DevicesExhausted":
+      return "No working camera or microphone was found."
+    case "TransformFailed":
+      return "A camera or microphone track could not be processed."
+  }
+}
+
+const select = (device: InputDevice, deviceId: string) =>
+  Effect.flatMap(device.devices.get, (devices) => {
+    const match = devices.find((candidate) => candidate.deviceId === deviceId)
+    return match === undefined ? Effect.void : device.setPreferredDevice(match)
+  })
+
+// Every device and WebRTC concern goes through this service, so components
+// see only Schema data, and mounts only the tracks they draw.
+export class Media extends Context.Service<Media, {
+  readonly local: Stream.Stream<LocalMedia>
+  readonly published: Stream.Stream<PublishedTracks>
+  readonly setMicrophone: (enabled: boolean) => Effect.Effect<void>
+  readonly setCamera: (enabled: boolean) => Effect.Effect<void>
+  readonly setScreenshare: (enabled: boolean) => Effect.Effect<void>
+  readonly selectMicrophone: (deviceId: string) => Effect.Effect<void>
+  readonly selectCamera: (deviceId: string) => Effect.Effect<void>
+  readonly localTrack: (source: LocalSource) => Stream.Stream<MediaStreamTrack>
+  readonly pull: (track: TrackRef) => Stream.Stream<MediaStreamTrack>
+  readonly playAudio: (
+    element: HTMLAudioElement,
+    tracks: Stream.Stream<ReadonlyArray<TrackRef>>
+  ) => Effect.Effect<void>
+}>()("calls/Media") {
+  static readonly layer = Layer.effect(
+    Media,
+    Effect.gen(function*() {
+      const partyTracks = yield* PartyTracks
+      const mediaDevices = yield* MediaDevices
+      const microphone = yield* Mic.make({ broadcasting: true })
+      const camera = yield* Camera.make({ broadcasting: true })
+      const screenshare = yield* Screenshare.make({ audio: true })
+
+      // partytracks reports a source as broadcasting only while its broadcast
+      // track has a consumer. A source that is off gives a fallback track
+      // instead, so a consumer for the service's lifetime keeps no device
+      // open.
+      yield* Stream.mergeAll([
+        microphone.broadcastTrack,
+        camera.broadcastTrack,
+        screenshare.video.broadcastTrack,
+        screenshare.audio.broadcastTrack
+      ], { concurrency: "unbounded" }).pipe(Stream.runDrain, Effect.forkScoped)
+
+      const screensharing = Stream.zipLatestWith(
+        screenshare.isSourceEnabled.changes,
+        screenshare.video.isBroadcasting.changes,
+        (enabled, broadcasting) => enabled && broadcasting
+      )
+
+      const error = Stream.mergeAll([microphone.errors, camera.errors, screenshare.video.errors], {
+        concurrency: "unbounded"
+      }).pipe(Stream.map(describeError), Stream.prepend([null]))
+
+      const local = Stream.zipLatestAll(
+        microphone.isBroadcasting.changes,
+        camera.isBroadcasting.changes,
+        screensharing,
+        microphone.devices.changes,
+        camera.devices.changes,
+        microphone.activeDevice.changes,
+        camera.activeDevice.changes,
+        error
+      ).pipe(
+        Stream.map((
+          [microphoneOn, cameraOn, screensharing, microphones, cameras, microphoneDevice, cameraDevice, error]
+        ): LocalMedia => ({
+          microphoneOn,
+          cameraOn,
+          screensharing,
+          microphones: toDevices(microphones),
+          cameras: toDevices(cameras),
+          microphoneId: microphoneDevice?.deviceId ?? null,
+          cameraId: cameraDevice?.deviceId ?? null,
+          error
+        }))
+      )
+
+      // The track is published while the stream runs.
+      const pushed = (track: Stream.Stream<MediaStreamTrack>) =>
+        Stream.unwrap(Effect.map(partyTracks.push(track), (handle) => handle.metadata)).pipe(
+          Stream.map(toTrackRef),
+          Stream.prepend([null])
+        )
+
+      const published = Stream.zipLatestAll(
+        pushed(microphone.broadcastTrack),
+        pushed(camera.broadcastTrack),
+        pushed(screenshare.video.broadcastTrack),
+        pushed(screenshare.audio.broadcastTrack)
+      ).pipe(
+        Stream.map(([audio, video, screenVideo, screenAudio]): PublishedTracks => ({
+          audio,
+          video,
+          screenVideo,
+          screenAudio
+        }))
+      )
+
+      // The track is pulled while the stream runs.
+      const pull = (track: TrackRef) =>
+        Stream.unwrap(
+          Effect.map(partyTracks.pull({ ...track, location: "remote" }), (handle) => handle.track)
+        )
+
+      // Every remote audio track plays through one element. Each track is
+      // pulled while it is in the latest list.
+      const playAudio = (element: HTMLAudioElement, tracks: Stream.Stream<ReadonlyArray<TrackRef>>) =>
+        Effect.scoped(
+          Effect.gen(function*() {
+            const sink = yield* AudioSink.make({ audioElement: element }).pipe(
+              Effect.provideService(MediaDevices, mediaDevices)
+            )
+            const attached = yield* FiberMap.make<string>()
+            const play = (track: TrackRef) => Effect.scoped(Effect.andThen(sink.attach(pull(track)), Effect.never))
+            yield* Stream.runForEach(tracks, (next) =>
+              Effect.gen(function*() {
+                const wanted = new Map(next.map((track) => [trackKey(track), track]))
+                const stale = Array.from(attached, ([key]) => key).filter((key) => !wanted.has(key))
+                for (const key of stale) yield* FiberMap.remove(attached, key)
+                for (const [key, track] of wanted) {
+                  yield* FiberMap.run(attached, key, play(track), { onlyIfMissing: true })
+                }
+              }))
+          })
+        )
+
+      return Media.of({
+        local,
+        published,
+        setMicrophone: (enabled) => enabled ? microphone.startBroadcasting : microphone.stopBroadcasting,
+        setCamera: (enabled) => enabled ? camera.startBroadcasting : camera.stopBroadcasting,
+        setScreenshare: (enabled) => enabled ? screenshare.startBroadcasting : screenshare.disableSource,
+        selectMicrophone: (deviceId) => select(microphone, deviceId),
+        selectCamera: (deviceId) => select(camera, deviceId),
+        localTrack: (source) => source === "camera" ? camera.broadcastTrack : screenshare.video.broadcastTrack,
+        pull,
+        playAudio
+      })
+    })
+  ).pipe(Layer.provide(PartyTracks.layerBrowser()))
+}

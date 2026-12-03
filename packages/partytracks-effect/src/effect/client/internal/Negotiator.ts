@@ -1,0 +1,492 @@
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as PubSub from "effect/PubSub";
+import * as Request from "effect/Request";
+import * as RequestResolver from "effect/RequestResolver";
+import * as Semaphore from "effect/Semaphore";
+
+import {
+  NegotiationOutcomeUnknown,
+  TrackError,
+  TransceiverNotFound
+} from "../Errors";
+import { errorAction } from "./errorAction";
+
+import type * as Scope from "effect/Scope";
+import type { ResolvedConfig } from "../Config";
+import type { ApiError, PullError, PushError, SessionError } from "../Errors";
+import type {
+  PullTrackRequest,
+  RealtimeApi,
+  SessionAuth,
+  UpdateTrackRequest
+} from "../RealtimeApi";
+import type { TrackResult, TracksResponse } from "./schemas";
+
+/** A transceiver that was added (push) or resolved (pull). */
+export interface TransceiverEvent {
+  readonly direction: "send" | "receive";
+  readonly sessionId: string;
+  readonly transceiver: RTCRtpTransceiver;
+}
+
+export interface PushInput {
+  readonly trackName: string;
+  readonly track: MediaStreamTrack;
+  readonly sendEncodings: ReadonlyArray<RTCRtpEncodingParameters>;
+}
+
+export interface PushResult {
+  readonly transceiver: RTCRtpTransceiver;
+  readonly mid: string;
+}
+
+export interface PullResult {
+  readonly transceiver: RTCRtpTransceiver;
+  readonly mid: string;
+  readonly track: MediaStreamTrack;
+}
+
+type NegotiationPushError = PushError;
+
+/**
+ * Does the SDP exchanges of one session. All exchanges of a session run one
+ * at a time. Requests that arrive together go into one exchange.
+ */
+export interface Negotiator {
+  readonly push: (
+    input: PushInput
+  ) => Effect.Effect<PushResult, NegotiationPushError>;
+  readonly pull: (
+    input: PullTrackRequest
+  ) => Effect.Effect<PullResult, PullError>;
+  /**
+   * Closes the track with this `mid` in the background. It returns
+   * immediately. The work belongs to the session: when the session ends, the
+   * work is dropped, because the peer connection is closed.
+   */
+  readonly close: (mid: string) => Effect.Effect<void>;
+  readonly update: (
+    track: UpdateTrackRequest
+  ) => Effect.Effect<void, ApiError | TrackError>;
+}
+
+class PushRequest extends Request.TaggedClass("PushRequest")<
+  { readonly input: PushInput },
+  PushResult,
+  NegotiationPushError
+> {}
+
+class PullRequest extends Request.TaggedClass("PullRequest")<
+  { readonly input: PullTrackRequest },
+  PullResult,
+  PullError
+> {}
+
+class CloseRequest extends Request.TaggedClass("CloseRequest")<
+  { readonly mid: string },
+  void,
+  ApiError | NegotiationOutcomeUnknown
+> {}
+
+// Requests that are made in the same turn of the event loop go into one
+// batch. A real delay makes the batch window independent of the scheduler.
+const batchDelay = "1 millis";
+
+// How many times a close is tried again after an error of the SFU.
+const closeRetries = 5;
+
+const trackError = (result: TrackResult, errorCode: string) =>
+  new TrackError({
+    trackName: result.trackName,
+    mid: result.mid ?? undefined,
+    errorCode,
+    errorDescription: result.errorDescription
+  });
+
+export const makeNegotiator = (options: {
+  readonly api: RealtimeApi["Service"];
+  readonly auth: SessionAuth;
+  readonly config: ResolvedConfig;
+  readonly peerConnection: RTCPeerConnection;
+  /** The scope of the session. */
+  readonly scope: Scope.Scope;
+  /** Asks for a new session. */
+  readonly fail: (error: SessionError) => Effect.Effect<void>;
+  readonly transceivers: PubSub.PubSub<TransceiverEvent>;
+}): Effect.Effect<Negotiator> =>
+  Effect.gen(function* () {
+    const { api, auth, config, fail, peerConnection, transceivers } = options;
+    const queue = yield* Semaphore.make(1);
+
+    const unknown = (step: string) => (cause: unknown) =>
+      new NegotiationOutcomeUnknown({ step, cause });
+
+    /** A browser SDP call. A rejection leaves the state unknown. */
+    const sdp = <A>(step: string, call: () => Promise<A>) =>
+      Effect.tryPromise({ try: call, catch: unknown(step) });
+
+    /** An API call that is part of an exchange. No response: state unknown. */
+    const exchangeRequest =
+      (step: string) =>
+      <A>(request: Effect.Effect<A, ApiError>) =>
+        Effect.mapError(request, (error) =>
+          error._tag === "ApiTransportError" ||
+          error._tag === "ApiInvalidResponse"
+            ? unknown(step)(error)
+            : error
+        );
+
+    const waitForStableSignalingState = Effect.callback<void>((resume) => {
+      const check = () => {
+        if (peerConnection.signalingState === "stable") resume(Effect.void);
+      };
+      peerConnection.addEventListener("signalingstatechange", check);
+      check();
+      return Effect.sync(() =>
+        peerConnection.removeEventListener("signalingstatechange", check)
+      );
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: config.negotiationTimeout,
+        orElse: () =>
+          Effect.fail(
+            unknown("signalingState")(
+              "The signaling state did not become stable"
+            )
+          )
+      })
+    );
+
+    /**
+     * After an exchange failed: replaces the session if its state is not
+     * known. If not, removes the local offer, so that the next exchange can
+     * start from a stable state.
+     */
+    const recover = (error: ApiError | NegotiationOutcomeUnknown) =>
+      Effect.gen(function* () {
+        if (errorAction(error) === "ReplaceSession") {
+          return yield* fail(error);
+        }
+        if (peerConnection.signalingState === "have-local-offer") {
+          yield* sdp("rollback", () =>
+            peerConnection.setLocalDescription({ type: "rollback" })
+          ).pipe(Effect.catch(fail));
+        }
+      });
+
+    const publish = (
+      direction: TransceiverEvent["direction"],
+      transceiver: RTCRtpTransceiver
+    ) =>
+      PubSub.publish(transceivers, {
+        direction,
+        sessionId: auth.sessionId,
+        transceiver
+      });
+
+    const answerOf = (step: string, response: TracksResponse) =>
+      response.sessionDescription === undefined
+        ? Effect.fail(unknown(step)("The response has no session description"))
+        : Effect.succeed(response.sessionDescription);
+
+    // --- Push ---------------------------------------------------------------
+
+    const pushResolver = RequestResolver.make<PushRequest>((entries) =>
+      queue.withPermit(
+        Effect.gen(function* () {
+          if (peerConnection.signalingState === "closed") {
+            const error = unknown("tracks/new")(
+              "The peer connection is closed"
+            );
+            for (const entry of entries) entry.completeUnsafe(Exit.fail(error));
+            return;
+          }
+          // The transceivers are added here, inside the queue, so that each
+          // offer contains exactly the transceivers that the request lists.
+          const added = entries.map((entry) => ({
+            entry,
+            transceiver: peerConnection.addTransceiver(
+              entry.request.input.track,
+              {
+                direction: "sendonly",
+                sendEncodings: [...entry.request.input.sendEncodings]
+              }
+            )
+          }));
+
+          const exchange = Effect.gen(function* () {
+            const offer = yield* sdp("createOffer", () =>
+              peerConnection.createOffer()
+            );
+            yield* sdp("setLocalDescription", () =>
+              peerConnection.setLocalDescription(offer)
+            );
+            const response = yield* api
+              .pushTracks(
+                auth,
+                offer.sdp ?? "",
+                added.map(({ entry, transceiver }) => ({
+                  trackName: entry.request.input.trackName,
+                  mid: transceiver.mid ?? ""
+                }))
+              )
+              .pipe(exchangeRequest("tracks/new"));
+            const answer = yield* answerOf("tracks/new", response);
+            yield* sdp("setRemoteDescription", () =>
+              peerConnection.setRemoteDescription(answer)
+            );
+            yield* waitForStableSignalingState;
+            return response;
+          });
+
+          const result = yield* Effect.result(exchange);
+          if (result._tag === "Failure") {
+            for (const { transceiver } of added) transceiver.stop();
+            yield* recover(result.failure);
+            for (const { entry } of added) {
+              entry.completeUnsafe(Exit.fail(result.failure));
+            }
+            return;
+          }
+
+          for (const { entry, transceiver } of added) {
+            const { mid } = transceiver;
+            const trackResult = result.success.tracks?.find(
+              (t) => t.mid === mid
+            );
+            if (
+              mid === null ||
+              trackResult === undefined ||
+              trackResult.errorCode !== undefined
+            ) {
+              transceiver.stop();
+              entry.completeUnsafe(
+                Exit.fail(
+                  trackError(
+                    trackResult ?? { trackName: entry.request.input.trackName },
+                    trackResult?.errorCode ?? "missing_result"
+                  )
+                )
+              );
+              continue;
+            }
+            yield* publish("send", transceiver);
+            entry.completeUnsafe(Exit.succeed({ transceiver, mid }));
+          }
+        })
+      )
+    ).pipe(
+      RequestResolver.batchN(config.maxBatchSize),
+      RequestResolver.setDelay(batchDelay)
+    );
+
+    // --- Pull ---------------------------------------------------------------
+
+    const pullResolver = RequestResolver.make<PullRequest>((entries) =>
+      queue.withPermit(
+        Effect.gen(function* () {
+          if (peerConnection.signalingState === "closed") {
+            const error = unknown("tracks/new")(
+              "The peer connection is closed"
+            );
+            for (const entry of entries) entry.completeUnsafe(Exit.fail(error));
+            return;
+          }
+          const exchange = Effect.gen(function* () {
+            const response = yield* api
+              .pullTracks(
+                auth,
+                entries.map((entry) => entry.request.input)
+              )
+              .pipe(exchangeRequest("tracks/new"));
+            if (
+              response.requiresImmediateRenegotiation === true &&
+              response.sessionDescription !== undefined
+            ) {
+              const offer = response.sessionDescription;
+              yield* sdp("setRemoteDescription", () =>
+                peerConnection.setRemoteDescription(offer)
+              );
+              const answer = yield* sdp("createAnswer", () =>
+                peerConnection.createAnswer()
+              );
+              yield* sdp("setLocalDescription", () =>
+                peerConnection.setLocalDescription(answer)
+              );
+              // The SFU offer is applied locally. If the SFU does not accept
+              // the answer, the two sides do not agree any more.
+              yield* api
+                .renegotiate(auth, answer.sdp ?? "")
+                .pipe(Effect.mapError(unknown("renegotiate")));
+              yield* waitForStableSignalingState;
+            }
+            return response;
+          });
+
+          const result = yield* Effect.result(exchange);
+          if (result._tag === "Failure") {
+            yield* recover(result.failure);
+            for (const entry of entries) {
+              entry.completeUnsafe(Exit.fail(result.failure));
+            }
+            return;
+          }
+
+          for (const entry of entries) {
+            const { sessionId, trackName } = entry.request.input;
+            const trackResult = result.success.tracks?.find(
+              (t) => t.trackName === trackName && t.sessionId === sessionId
+            );
+            if (
+              trackResult === undefined ||
+              trackResult.errorCode !== undefined
+            ) {
+              entry.completeUnsafe(
+                Exit.fail(
+                  trackError(
+                    trackResult ?? { trackName, sessionId },
+                    trackResult?.errorCode ?? "missing_result"
+                  )
+                )
+              );
+              continue;
+            }
+            const { mid } = trackResult;
+            const transceiver = peerConnection
+              .getTransceivers()
+              .find((t) => t.mid !== null && t.mid === mid);
+            if (transceiver === undefined || typeof mid !== "string") {
+              const error = new TransceiverNotFound({
+                trackName,
+                mid: mid ?? undefined
+              });
+              yield* fail(unknown("tracks/new")(error));
+              entry.completeUnsafe(Exit.fail(error));
+              continue;
+            }
+            yield* publish("receive", transceiver);
+            entry.completeUnsafe(
+              Exit.succeed({
+                transceiver,
+                mid,
+                track: transceiver.receiver.track
+              })
+            );
+          }
+        })
+      )
+    ).pipe(
+      RequestResolver.batchN(config.maxBatchSize),
+      RequestResolver.setDelay(batchDelay)
+    );
+
+    // --- Close --------------------------------------------------------------
+
+    const closeResolver = RequestResolver.make<CloseRequest>((entries) =>
+      queue.withPermit(
+        Effect.gen(function* () {
+          const complete = (
+            exit: Exit.Exit<void, ApiError | NegotiationOutcomeUnknown>
+          ) => {
+            for (const entry of entries) entry.completeUnsafe(exit);
+          };
+          if (peerConnection.signalingState === "closed") {
+            return complete(Exit.void);
+          }
+          const mids = entries.map((entry) => entry.request.mid);
+          // Each transceiver is stopped immediately before the offer, so that
+          // no other negotiation can use it again before the track is closed.
+          //
+          // One media section must stay. A browser cannot apply an offer in
+          // which each media section is stopped ("max-bundle configured but
+          // session description has no BUNDLE group"), and the transport of
+          // the session ends with its last media section. Thus the last
+          // transceiver is not stopped. It becomes inactive and has no track.
+          const transceivers = peerConnection.getTransceivers();
+          const closing = transceivers.filter(
+            (transceiver) =>
+              transceiver.mid !== null && mids.includes(transceiver.mid)
+          );
+          const othersStay = transceivers.some(
+            (transceiver) =>
+              transceiver.direction !== "stopped" &&
+              !closing.includes(transceiver)
+          );
+          const parked = othersStay ? undefined : closing[0];
+          for (const transceiver of closing) {
+            if (transceiver === parked) {
+              transceiver.direction = "inactive";
+              yield* Effect.promise(() =>
+                transceiver.sender.replaceTrack(null).catch(() => {})
+              );
+            } else {
+              transceiver.stop();
+            }
+          }
+          const exchange = Effect.gen(function* () {
+            if (parked !== undefined) {
+              yield* api
+                .closeTracks(auth, undefined, mids)
+                .pipe(exchangeRequest("tracks/close"));
+              return;
+            }
+            const offer = yield* sdp("createOffer", () =>
+              peerConnection.createOffer()
+            );
+            yield* sdp("setLocalDescription", () =>
+              peerConnection.setLocalDescription(offer)
+            );
+            const response = yield* api
+              .closeTracks(auth, offer.sdp ?? "", mids)
+              .pipe(exchangeRequest("tracks/close"));
+            const answer = yield* answerOf("tracks/close", response);
+            yield* sdp("setRemoteDescription", () =>
+              peerConnection.setRemoteDescription(answer)
+            );
+            yield* waitForStableSignalingState;
+          });
+          const result = yield* Effect.result(exchange);
+          if (result._tag === "Failure") {
+            yield* recover(result.failure);
+            return complete(Exit.fail(result.failure));
+          }
+          complete(Exit.void);
+        })
+      )
+    ).pipe(
+      RequestResolver.batchN(config.maxBatchSize),
+      RequestResolver.setDelay(batchDelay)
+    );
+
+    return {
+      push: (input) => Effect.request(new PushRequest({ input }), pushResolver),
+      pull: (input) => Effect.request(new PullRequest({ input }), pullResolver),
+      close: (mid) =>
+        Effect.request(new CloseRequest({ mid }), closeResolver).pipe(
+          Effect.retry({
+            schedule: config.trackRetry,
+            times: closeRetries,
+            while: (error) => errorAction(error) === "Retry"
+          }),
+          Effect.catch((error) =>
+            Effect.logWarning("A track was not closed on the SFU", error)
+          ),
+          Effect.annotateLogs({ sessionId: auth.sessionId, mid }),
+          Effect.forkIn(options.scope),
+          Effect.asVoid
+        ),
+      update: (track) =>
+        queue.withPermit(
+          Effect.gen(function* () {
+            const response = yield* api.updateTracks(auth, [track]);
+            const failed = response.tracks?.find(
+              (t) => t.errorCode !== undefined
+            );
+            if (failed?.errorCode !== undefined) {
+              return yield* trackError(failed, failed.errorCode);
+            }
+          })
+        )
+    };
+  });

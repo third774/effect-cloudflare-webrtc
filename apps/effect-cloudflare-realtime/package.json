@@ -1,0 +1,30 @@
+{
+	"name": "effect-cloudflare-realtime",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "cf dev",
+		"build": "cf build",
+		"deploy": "cf deploy",
+		"typecheck": "cf workers types && tsc -p tsconfig.json && tsc -p tsconfig.client.json",
+		"test": "vitest run"
+	},
+	"devDependencies": {
+		"@cloudflare/vite-plugin": "beta",
+		"cf": "^1.0.0-beta.23",
+		"typescript": "^7.0.2",
+		"vite": "^8.3.0",
+		"vitest": "^5.1.2"
+	},
+	"dependencies": {
+		"@effect/platform-cloudflare": "4.2.0",
+		"@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@main",
+		"@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@main",
+		"effect": "4.2.0",
+		"partytracks-effect": "workspace:*",
+		"webrtc-adapter": "^9.0.6"
+	},
+	"imports": {
+		"#domain/*": "./src/domain/*.ts"
+	}
+}

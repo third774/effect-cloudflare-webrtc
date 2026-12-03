@@ -1,0 +1,153 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from "react";
+
+import { isReadable, Store } from "../client/Readable";
+
+import type {
+  PartyTracks,
+  PulledTrack,
+  PushedTrack
+} from "../client/PartyTracks";
+import type { Readable } from "../client/Readable";
+import type { PullState, PushState, TrackMetadata } from "../client/types";
+
+/** The current value of a `Readable`. The component renders on each change. */
+export function useReadable<T>(readable: Readable<T>): T {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      // A `Readable` calls a new listener immediately. React reads the
+      // value itself after it subscribes, so that call is not necessary.
+      let subscribed = false;
+      const unsubscribe = readable.subscribe(() => {
+        if (subscribed) onChange();
+      });
+      subscribed = true;
+      return unsubscribe;
+    },
+    [readable]
+  );
+  return useSyncExternalStore(subscribe, readable.get, readable.get);
+}
+
+// The values of a hook before its handle exists.
+const noPushState = new Store<PushState>({ _tag: "WaitingForTrack" });
+const noPullState = new Store<PullState>({ _tag: "WaitingForMetadata" });
+const noMetadata = new Store<TrackMetadata | undefined>(undefined);
+const noTrack = new Store<MediaStreamTrack | undefined>(undefined);
+
+/**
+ * Pushes a track while the component is mounted. A new `source` value
+ * replaces the track with no new negotiation. New `sendEncodings` are
+ * applied to the sender.
+ */
+export function usePushedTrack(
+  partyTracks: PartyTracks,
+  source: MediaStreamTrack | Readable<MediaStreamTrack | undefined> | undefined,
+  options: { sendEncodings?: RTCRtpEncodingParameters[] } = {}
+): { metadata: TrackMetadata | undefined; state: PushState } {
+  const [current] = useState(
+    () => new Store<MediaStreamTrack | undefined>(undefined)
+  );
+  const [pushed, setPushed] = useState<PushedTrack>();
+
+  useEffect(() => {
+    if (isReadable(source)) return source.subscribe(current.set);
+    current.set(source);
+    return undefined;
+  }, [current, source]);
+
+  const encodings = JSON.stringify(options.sendEncodings ?? null);
+  const latestEncodings = useRef(options.sendEncodings);
+  latestEncodings.current = options.sendEncodings;
+  const appliedEncodings = useRef(encodings);
+
+  useEffect(() => {
+    appliedEncodings.current = JSON.stringify(latestEncodings.current ?? null);
+    const handle = partyTracks.push(current, {
+      sendEncodings: latestEncodings.current
+    });
+    setPushed(handle);
+    return () => {
+      setPushed(undefined);
+      void handle.close();
+    };
+  }, [partyTracks, current]);
+
+  useEffect(() => {
+    if (pushed === undefined || appliedEncodings.current === encodings) return;
+    appliedEncodings.current = encodings;
+    // The error is in the log of the client.
+    pushed.setSendEncodings(latestEncodings.current ?? []).catch(() => {});
+  }, [pushed, encodings]);
+
+  return {
+    metadata: useReadable(pushed?.metadata ?? noMetadata),
+    state: useReadable(pushed?.state ?? noPushState)
+  };
+}
+
+/**
+ * Pulls a track while the component is mounted. New `metadata` pulls the
+ * new track. A new `preferredRid` changes the simulcast layer with no new
+ * track.
+ */
+export function usePulledTrack(
+  partyTracks: PartyTracks,
+  metadata: TrackMetadata | undefined,
+  options: { preferredRid?: string } = {}
+): { track: MediaStreamTrack | undefined; state: PullState } {
+  const [target] = useState(
+    () => new Store<TrackMetadata | undefined>(undefined)
+  );
+  const [pulled, setPulled] = useState<PulledTrack>();
+
+  const sessionId = metadata?.sessionId;
+  const trackName = metadata?.trackName;
+  useEffect(() => {
+    target.set(
+      sessionId === undefined || trackName === undefined
+        ? undefined
+        : { sessionId, trackName, location: "remote" }
+    );
+  }, [target, sessionId, trackName]);
+
+  const latestRid = useRef(options.preferredRid);
+  latestRid.current = options.preferredRid;
+  const appliedRid = useRef(options.preferredRid);
+
+  useEffect(() => {
+    appliedRid.current = latestRid.current;
+    const handle = partyTracks.pull(target, {
+      preferredRid: latestRid.current
+    });
+    setPulled(handle);
+    return () => {
+      setPulled(undefined);
+      void handle.close();
+    };
+  }, [partyTracks, target]);
+
+  const { preferredRid } = options;
+  useEffect(() => {
+    if (
+      pulled === undefined ||
+      preferredRid === undefined ||
+      appliedRid.current === preferredRid
+    ) {
+      return;
+    }
+    appliedRid.current = preferredRid;
+    // The error is in the log of the client.
+    pulled.setPreferredRid(preferredRid).catch(() => {});
+  }, [pulled, preferredRid]);
+
+  return {
+    track: useReadable(pulled?.track ?? noTrack),
+    state: useReadable(pulled?.state ?? noPullState)
+  };
+}

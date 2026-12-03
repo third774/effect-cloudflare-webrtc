@@ -1,0 +1,257 @@
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+
+import { DevicePreferences } from "../effect/client/DevicePreferences";
+import { Camera, Mic } from "../effect/client/MediaDevice";
+import { FakeMediaBackend, makeDevice } from "./fakes/FakeMedia";
+import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
+import { advance, eventually, eventuallyEffect } from "./helpers";
+
+const collect = <A>(stream: Stream.Stream<A>) =>
+  Effect.gen(function* () {
+    const seen: A[] = [];
+    yield* stream.pipe(
+      Stream.runForEach((value) => Effect.sync(() => seen.push(value))),
+      Effect.forkScoped
+    );
+    return seen;
+  });
+
+const labels = (items: ReadonlyArray<{ readonly label: string }>) =>
+  items.map((item) => item.label);
+
+function setup() {
+  const media = new FakeMediaBackend();
+  const builtIn = makeDevice("audioinput", "Built-in");
+  const headset = makeDevice("audioinput", "Headset");
+  const camera = makeDevice("videoinput", "Camera");
+  media.devices = [camera, builtIn, headset];
+  const fallback = new FakeMediaStreamTrack("audio", "fallback");
+  return {
+    media,
+    builtIn,
+    headset,
+    camera,
+    fallbackTrack: Stream.concat(Stream.make(fallback), Stream.never),
+    layer: Layer.merge(media.layer, DevicePreferences.layerMemory)
+  };
+}
+
+describe("Mic and Camera", () => {
+  it.effect(
+    "MC-01 the microphone gives the fallback track, then the track of the first device when the broadcast starts",
+    () => {
+      const { media, fallbackTrack, layer } = setup();
+      return Effect.gen(function* () {
+        const mic = yield* Mic.make({ fallbackTrack });
+        const tracks = yield* collect(mic.broadcastTrack);
+        yield* eventually(() => tracks.length === 1);
+        // BC-09: the microphone is acquired before the broadcast starts.
+        yield* eventually(() => media.userMediaCalls.length === 1);
+        expect(labels(tracks)).toEqual(["fallback"]);
+        yield* mic.startBroadcasting;
+        yield* eventually(() => tracks.length === 2);
+        expect(labels(tracks)).toEqual(["fallback", "Built-in"]);
+        expect(yield* mic.isBroadcasting.get).toBe(true);
+        expect(media.userMediaCalls).toHaveLength(1);
+      }).pipe(Effect.provide(layer));
+    }
+  );
+
+  it.effect(
+    "MC-01 BC-09 the camera is acquired only while it broadcasts",
+    () => {
+      const { media, fallbackTrack, layer } = setup();
+      return Effect.gen(function* () {
+        const camera = yield* Camera.make({ fallbackTrack });
+        const tracks = yield* collect(camera.broadcastTrack);
+        yield* advance(5);
+        expect(media.userMediaCalls).toHaveLength(0);
+        yield* camera.startBroadcasting;
+        yield* eventually(() => tracks.length === 2);
+        expect(labels(tracks)).toEqual(["fallback", "Camera"]);
+        yield* camera.stopBroadcasting;
+        yield* eventually(() => media.liveTracks().length === 0);
+      }).pipe(Effect.provide(layer));
+    }
+  );
+
+  it.effect(
+    "MC-01 DEV-04 the device list and the permission state of the kind are given",
+    () => {
+      const { media, builtIn, headset, fallbackTrack, layer } = setup();
+      return Effect.gen(function* () {
+        const mic = yield* Mic.make({ fallbackTrack });
+        expect(yield* mic.devices.get).toEqual([]);
+        expect(yield* mic.permissionState.get).toBe("unknown");
+        yield* eventuallyEffect(
+          Effect.map(mic.devices.get, (list) => list.length === 2)
+        );
+        expect(yield* mic.devices.get).toEqual([builtIn, headset]);
+        expect(yield* mic.permissionState.get).toBe("prompt");
+        media.permissions.microphone.set("granted");
+        yield* eventuallyEffect(
+          Effect.map(mic.permissionState.get, (state) => state === "granted")
+        );
+      }).pipe(Effect.provide(layer));
+    }
+  );
+
+  it.effect(
+    "MC-02 PREF-03 a device that fails is deprioritized and reported",
+    () => {
+      const { media, builtIn, fallbackTrack, layer } = setup();
+      media.unhealthy(builtIn);
+      return Effect.gen(function* () {
+        const preferences = yield* DevicePreferences;
+        const mic = yield* Mic.make({ fallbackTrack, broadcasting: true });
+        const failures = yield* collect(mic.deviceFailures);
+        const tracks = yield* collect(mic.broadcastTrack);
+        yield* eventually(() => tracks.at(-1)?.label === "Headset");
+        yield* advance(100);
+        expect(labels(failures)).toEqual(["Built-in"]);
+        expect(
+          labels(yield* preferences.deprioritized("audioinput").get)
+        ).toEqual(["Built-in"]);
+        expect(media.userMediaCalls).toHaveLength(2);
+        expect((yield* mic.activeDevice.get)?.label).toBe("Headset");
+      }).pipe(Effect.provide(layer));
+    }
+  );
+
+  it.effect(
+    "PREF-08 BUG-26 the active device is the device of the track, and the first device when there is no track",
+    () => {
+      const { media, builtIn, headset, fallbackTrack, layer } = setup();
+      media.fail(builtIn, "NotReadableError");
+      return Effect.gen(function* () {
+        const mic = yield* Mic.make({ fallbackTrack, activateSource: false });
+        const tracks = yield* collect(mic.broadcastTrack);
+        expect(yield* mic.activeDevice.get).toBeUndefined();
+        yield* eventuallyEffect(
+          Effect.map(mic.activeDevice.get, (device) => device === builtIn)
+        );
+        yield* mic.startBroadcasting;
+        yield* eventually(() => tracks.at(-1)?.label === "Headset");
+        expect(yield* mic.activeDevice.get).toBe(headset);
+        // BUG-26: the value is reset when the track is released.
+        yield* mic.disableSource;
+        yield* eventuallyEffect(
+          Effect.map(mic.activeDevice.get, (device) => device === builtIn)
+        );
+        media.setDevices([]);
+        yield* eventuallyEffect(
+          Effect.map(mic.activeDevice.get, (device) => device === undefined)
+        );
+      }).pipe(Effect.provide(layer));
+    }
+  );
+
+  it.effect(
+    "PREF-01 PREF-10 the preferred device is used, also when it is selected while a different device is active",
+    () => {
+      const { media, headset, fallbackTrack, layer } = setup();
+      return Effect.gen(function* () {
+        const mic = yield* Mic.make({ fallbackTrack, broadcasting: true });
+        const tracks = yield* collect(mic.broadcastTrack);
+        yield* eventually(() => tracks.at(-1)?.label === "Built-in");
+        yield* mic.setPreferredDevice(headset);
+        yield* eventually(() => tracks.at(-1)?.label === "Headset");
+        expect(labels(media.liveTracks())).toEqual(["Headset"]);
+        expect(yield* mic.activeDevice.get).toBe(headset);
+        // A second microphone starts with the preferred device.
+        const second = yield* Mic.make({ fallbackTrack });
+        const monitor = yield* collect(second.localMonitorTrack);
+        yield* eventually(() => monitor.length === 1);
+        expect(labels(monitor)).toEqual(["Headset"]);
+      }).pipe(Effect.provide(layer));
+    }
+  );
+
+  it.effect(
+    "PREF-10 when the preferred device is not available, a different device is used, and the preferred device is used when it comes back",
+    () => {
+      const { media, builtIn, headset, camera, fallbackTrack, layer } = setup();
+      media.devices = [camera, builtIn];
+      return Effect.gen(function* () {
+        const preferences = yield* DevicePreferences;
+        yield* preferences.setPreferred(headset);
+        const mic = yield* Mic.make({ fallbackTrack, broadcasting: true });
+        const tracks = yield* collect(mic.broadcastTrack);
+        yield* eventually(() => tracks.at(-1)?.label === "Built-in");
+        media.setDevices([camera, builtIn, headset]);
+        yield* eventually(() => tracks.at(-1)?.label === "Headset");
+        expect(labels(tracks)).toEqual(["fallback", "Built-in", "Headset"]);
+      }).pipe(Effect.provide(layer));
+    }
+  );
+
+  it.effect(
+    "PREF-09 BUG-28 the device that the user selects in the browser becomes the preferred device, with no second request",
+    () => {
+      const { media, builtIn, headset, fallbackTrack, layer } = setup();
+      media.devices = [{ ...makeDevice("audioinput", "", ""), groupId: "" }];
+      media.unconstrainedChoice = headset;
+      return Effect.gen(function* () {
+        const preferences = yield* DevicePreferences;
+        media.hold();
+        const mic = yield* Mic.make({ fallbackTrack, broadcasting: true });
+        const tracks = yield* collect(mic.broadcastTrack);
+        yield* eventually(() => media.userMediaCalls.length === 1);
+        // The user gives the permission. The browser then shows the devices.
+        media.setDevices([builtIn, headset]);
+        media.permissions.microphone.set("granted");
+        media.release();
+        yield* eventually(() => tracks.at(-1)?.label === "Headset");
+        yield* advance(200);
+        expect((yield* preferences.preferred("audioinput").get)?.label).toBe(
+          "Headset"
+        );
+        expect(media.userMediaCalls).toHaveLength(1);
+        expect(labels(tracks)).toEqual(["fallback", "Headset"]);
+        expect(labels(yield* mic.devices.get)).toEqual(["Built-in", "Headset"]);
+        expect(yield* mic.activeDevice.get).toBe(headset);
+      }).pipe(Effect.provide(layer));
+    }
+  );
+
+  it.effect("BUG-28 the transformations option is used", () => {
+    const { fallbackTrack, layer } = setup();
+    return Effect.gen(function* () {
+      const mic = yield* Mic.make({
+        fallbackTrack,
+        broadcasting: true,
+        transformations: [
+          (track) =>
+            Effect.succeed(
+              new FakeMediaStreamTrack("audio", `gain(${track.label})`)
+            )
+        ]
+      });
+      const tracks = yield* collect(mic.broadcastTrack);
+      yield* eventually(() => tracks.at(-1)?.label === "gain(Built-in)");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(
+    "BC-11 ACQ-06 a denied permission disables the source and gives the error",
+    () => {
+      const { media, builtIn, fallbackTrack, layer } = setup();
+      media.fail(builtIn, "NotAllowedError");
+      return Effect.gen(function* () {
+        const mic = yield* Mic.make({ fallbackTrack, broadcasting: true });
+        const errors = yield* collect(mic.errors);
+        const tracks = yield* collect(mic.broadcastTrack);
+        yield* eventually(() => errors.length === 1);
+        expect(errors[0]).toMatchObject({
+          _tag: "MediaAccessError",
+          errorName: "NotAllowedError"
+        });
+        expect(yield* mic.isSourceEnabled.get).toBe(false);
+        expect(labels(tracks)).toEqual(["fallback"]);
+      }).pipe(Effect.provide(layer));
+    }
+  );
+});

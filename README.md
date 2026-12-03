@@ -1,211 +1,22 @@
-# Effect Calls
+# effect-cloudflare-realtime
 
-A video conferencing app on Cloudflare. Each room is its own Durable Object,
-audio and video go through Cloudflare Realtime (SFU) with
-[partytracks](https://www.npmjs.com/package/partytracks), the browser UI is
-built with [Effect UI](https://ui.effect.website/), and the Worker and the
-Durable Object run Effect programs. Each room is an
-[Effect Cluster](https://effect.website/docs/v4/api/platform-cloudflare/CloudflareCluster)
-entity, so every change to a room is a typed, saved entity message.
+A pnpm workspace with two projects:
 
-Features: camera, microphone and screen sharing, device selection, mute and
-camera indicators, raised hands, and a room chat whose history the room keeps
-in its SQLite storage.
+| Folder                                                                 | What it is                                                                                         |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| [`apps/effect-cloudflare-realtime`](./apps/effect-cloudflare-realtime) | A video conferencing app on Cloudflare Workers, Durable Objects and the Realtime SFU, with Effect. |
+| [`packages/partytracks-effect`](./packages/partytracks-effect)         | partytracks on Effect: push and pull media tracks with the Realtime SFU. The app imports it.       |
 
-## How it fits together
-
-```text
-Browser (Effect UI)                     Worker (Effect HttpRouter)
-  HomePage ── New meeting / Join          /api/rooms/:roomId      → Room entity: Summary
-  RoomPage ── lobby, owns devices         /api/rooms/:roomId/ws   → ClusterEntity.fetch (WebSocket)
-    Call ── stage, chat, controls         /partytracks/*          → Realtime SFU (signed)
-      │  WebSocket: Announced, PostedChat         │
-      │  ◄── Welcomed, ChangedParticipants, ...   ▼
-      │                                    ClusterEntity Durable Object (one per room)
-      │                                      sockets ──► Room entity messages
-      └─ WebRTC push/pull ──► Realtime SFU   handlers ──► store ──► SQLite
-```
-
-- `src/domain/Protocol.ts` – the Schemas both sides share: rooms,
-  participants, tracks and the WebSocket messages.
-- `src/worker/index.ts` – the Worker's routes, built with `HttpRouter` from
-  `effect/http`. It calls rooms with `Room.client` and forwards WebSocket
-  upgrades to the room's object.
-- `src/worker/Application.ts` – builds the cluster once per isolate with
-  `CloudflareCluster.layer`, for the Worker and every Durable Object.
-- `src/worker/RoomHost.ts` – the `ClusterEntity` Durable Object class. It
-  runs the cluster's entity program, and it holds the room's hibernatable
-  WebSockets and turns their events into room messages. See
-  [Room state](#room-state).
-- `src/worker/room/` – the `Room` entity (`RoomEntity.ts`), its handlers
-  (`RoomHandlers.ts`), the model and reducer (`RoomModel.ts`), the store
-  (`RoomStore.ts`) and the sockets and storage (`RoomServices.ts`).
-- `src/client/media/Media.ts` – the one service that talks to partytracks
-  (devices, push, pull, audio sink). Components see Schema data only.
-  `mounts.ts` attaches tracks to `<video>` and `<audio>` elements.
-- `src/client/room/RoomConnection.ts` – the room WebSocket as an Effect
-  `Stream`. It reconnects after a drop with its resume token, sends a
-  heartbeat that the room answers without waking up, and opens a new socket
-  when the room stops answering.
-- `src/client/pages` and `src/client/room/components` – the Effect UI
-  components.
-
-## Room state
-
-All of a room's state is one `RoomModel` value
-(`src/worker/room/RoomModel.ts`): the members, the participants that left
-in the last day, and the last 200 chat messages. Each member has its public
-`Participant`, its resume token, the id of the socket it uses now, the
-number of its newest action, and when the room last heard from it.
-
-### Every change is an entity message
-
-The room is an Effect Cluster entity on `@effect/platform-cloudflare`.
-Every change to a room is one message of the `Room` entity
-(`src/worker/room/RoomEntity.ts`), and the entity's mailbox saves each one
-before it runs:
-
-| Message | Sent by | Action |
-| --- | --- | --- |
-| `Connect` | the object, when a socket opens | `Joined` or `Reconnected` |
-| `Announce` | the object, for a tab's tracks and status | `Announced` |
-| `PostChat` | the object, for a tab's chat message | `PostedChat` |
-| `Close` | the object, when a socket closes | `Left` or `Disconnected` |
-| `CheckPresence` | the room itself, every 10 seconds | `CheckedPresence` |
-
-`Summary` only reads the room, so it is not saved. `Started` is not a
-message: the handlers dispatch it once each time they are built, before
-they handle any message.
-
-The object is our own `ClusterEntity` class (`src/worker/RoomHost.ts`). It
-runs the cluster's entity program, like the class in
-`@effect/platform-cloudflare` does, and it also serves the WebSocket
-upgrade and the hibernatable WebSocket events. It sends each event to its
-own room with `Room.client`. The participant comes from the socket's
-attachment, never from the tab's message.
-
-### Reducer and store
-
-- **Reducer.** `reduce(model, action)` is a pure function. Each action
-  carries its own time, so the reducer reads no clock. It returns the same
-  object when nothing changes.
-- **Store.** `RoomStore.dispatch` (`src/worker/room/RoomStore.ts`) is the
-  only way to change the model. It runs `reduce`, saves the rows that
-  changed to SQLite in one transaction, and only then keeps the new model in
-  memory. Then it sends the new participant list or the new chat messages to
-  the tabs, closes the sockets that no longer belong to a participant, and
-  keeps a presence check scheduled. A handler that reads the model or the
-  sockets to choose an action does both in one `transaction`. A change to a
-  member's `lastSeenAt` alone is not written to storage.
-
-### Restarts
-
-The handlers are built once each time the object starts. The build loads
-the model from SQLite and dispatches `Started`, which compares the members
-with the sockets that are still open:
-
-- After hibernation, the sockets are still open, so nothing changes.
-- After a deploy or a crash, the sockets are closed. Each member that was
-  connected gets the full 30 seconds from the restart to come back.
-
-Then the cluster's alarm runs each saved message that did not finish.
-
-The mailbox saves a message and its reply in transactions of their own, not
-in the handler's transaction. So a message whose state is already saved can
-run again after a restart, after newer messages. The object numbers each
-action when its event arrives, and saves the counter first. `reduce` then
-has a rule for each action:
-
-- **Actions that replace state** (`Announced`, `Reconnected`,
-  `Disconnected`, `Left`) change a member only when they are newer than its
-  newest action. All but `Reconnected` must also come from the member's
-  current socket.
-- **`PostedChat`** adds a message once, by its id, in the order of its
-  number. A late message still shows, but it does not mark its author as
-  connected.
-- **`Joined`** does nothing for a participant that left in the last day.
-- **`Connect`** that runs again finds no open socket, so it changes nothing.
-
-### Sockets and presence
-
-A socket's attachment holds its connection id, its participant once the
-room has let it in, and when it connected. The connection id is also the
-socket's tag, so the handlers find a socket by it.
-
-- **Drop or deploy.** A close with any code other than 1000 marks the
-  member as `connected: false`. Other tabs show "Reconnecting…" on its tile.
-  The tab reconnects with its participant id and resume token in the
-  `Sec-WebSocket-Protocol` header and gets the same participant back, with
-  its tracks, status and chat authorship. The old socket is closed with
-  4000.
-- **Leave.** The Leave button closes with 1000, and so does the tab on
-  `pagehide`. The room removes the member at once. A close with 1001 counts
-  as a drop, because a proxy or a server that restarts can also send it.
-- **Silent loss.** The tab sends `ping` every 10 seconds. The room's
-  auto-response answers it without waking the object and records the time.
-  While the room has members or sockets, it sends itself a `CheckPresence`
-  message that is due in 10 to 20 seconds (`DeliverAt`). Due times are whole
-  intervals and the message's primary key, so two checks for the same time
-  run once. A member that the room has not heard from for 30 seconds is
-  removed, and its socket is closed with 4001. A tab that gets 4001 joins
-  again as a new participant. The check also closes sockets that the room
-  never let in.
-
-The tab keeps its resume token in memory only, so a reload or a new tab
-joins as a new participant.
-
-### Mailbox size
-
-The cluster runtime keeps every finished message so that it can drop
-duplicates, and `MessageRetention` does not work on Cloudflare yet. So each
-presence check deletes all but the newest 1000 finished messages from the
-runtime's `cluster_messages` and `cluster_replies` tables
-(`RoomStorage.pruneMailbox`). Check this when you update
-`@effect/platform-cloudflare`.
-
-## Run it locally
-
-The Worker needs a Realtime SFU app. Create one with the Cloudflare CLI and
-put its ID and secret in `.dev.vars` (see `.dev.vars.example`):
-
-```sh
-cf realtime sfu apps create --name effect-calls
-```
-
-Then:
+The app imports the build of the package (`packages/partytracks-effect/dist`).
+The root scripts build the package first:
 
 ```sh
 pnpm install
-pnpm dev          # cf dev, at http://localhost:5173
-pnpm typecheck    # Worker and browser code
-pnpm test         # the reducer, the entity handlers and the resume handshake (Node)
-node scripts/room-check.mjs basic   # presence rules against the running dev server
+pnpm dev              # builds the package, then runs the app at http://localhost:5173
+pnpm typecheck        # builds the package, then type-checks all projects
+pnpm test             # the tests of all projects
+pnpm build            # builds all projects
+pnpm build:packages   # builds only the packages
 ```
 
-Open a room in two browser windows to talk to yourself.
-
-After a change to the Worker code, restart `pnpm dev`. The cluster's
-initializer can be set only once per isolate, so a hot reload of the Worker
-fails with "the Durable Object initializer is already set".
-
-## Deploy
-
-`cloudflare.config.ts` selects the account. It deletes the old `Room`
-Durable Object class, so the next deploy drops the state of rooms from
-before the move to Effect Cluster. Deploy and upload the SFU credentials as
-secrets:
-
-```sh
-cf deploy --secrets-file .dev.vars
-```
-
-## Notes
-
-- `/partytracks/*` signs requests with the SFU token for anyone who can reach
-  the Worker. Put the app behind Cloudflare Access or add your own auth
-  before you share it widely.
-- Without a TURN server, some restrictive networks can't connect. Add
-  `TURN_SERVER_APP_ID` and `TURN_SERVER_APP_TOKEN` and pass them to
-  `routePartyTracksRequest` in `src/worker/index.ts` to enable it.
-- Effect UI is in public preview and is installed from pkg.pr.new snapshots
-  (see `package.json`).
+See the README of each project for more.

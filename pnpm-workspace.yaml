@@ -1,3 +1,11 @@
+packages:
+  - apps/*
+  - packages/*
+
+# partytracks-effect cleans `dist` before its build and formats the
+# declarations after it.
+enablePrePostScripts: true
+
 # Approve build scripts needed by the generated Worker's dependencies.
 allowBuilds:
   esbuild: true

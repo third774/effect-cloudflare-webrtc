@@ -1,0 +1,86 @@
+{
+  "name": "partytracks-effect",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The next version of partytracks, built on Effect. In development.",
+  "type": "module",
+  "exports": {
+    "./client": {
+      "import": {
+        "types": "./dist/client/index.d.ts",
+        "default": "./dist/client/index.js"
+      }
+    },
+    "./react": {
+      "import": {
+        "types": "./dist/react/index.d.ts",
+        "default": "./dist/react/index.js"
+      }
+    },
+    "./server": {
+      "import": {
+        "types": "./dist/server/index.d.ts",
+        "default": "./dist/server/index.js"
+      }
+    },
+    "./effect/client": {
+      "import": {
+        "types": "./dist/effect/client/index.d.ts",
+        "default": "./dist/effect/client/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "prebuild": "rm -rf dist",
+    "build": "tsx scripts/build.ts",
+    "postbuild": "oxfmt \"./dist/**/*.d.ts\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest --no-watch",
+    "format": "oxfmt . \"!dist\"",
+    "check:format": "oxfmt --check . \"!dist\"",
+    "check:lint": "oxlint",
+    "check:browser": "tsx browser/run.ts",
+    "live": "tsx live/run.ts",
+    "size": "tsx scripts/size.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git://github.com/third774/effect-calls.git",
+    "directory": "packages/partytracks-effect"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "author": "Kevin Kipp <kkipp@cloudflare.com>",
+  "license": "ISC",
+  "peerDependencies": {
+    "effect": "^4.2.0",
+    "react": ">=18"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.2.0",
+    "@testing-library/react": "^16.3.2",
+    "@types/node": "^25.6.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "effect": "4.2.0",
+    "esbuild": "^0.27.3",
+    "jsdom": "^29.1.0",
+    "oxfmt": "^0.47.0",
+    "oxlint": "1.62.0",
+    "playwright": "^1.65.2",
+    "react": "^19.2.5",
+    "react-dom": "^19.2.5",
+    "rxjs": "^7.8.2",
+    "tsdown": "^0.21.10",
+    "tsx": "^4.21.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  }
+}
