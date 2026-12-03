@@ -13,7 +13,7 @@ import {
   type TransformFailed
 } from "effect-cloudflare-webrtc/effect/client"
 import { type LinkSample, summarize } from "./networkQuality.ts"
-import { isLoud, makeAudioMeter, voiceActivity } from "./voiceActivity.ts"
+import { isLoud, makeAudioMeter, voiceActivity, voiceMeter } from "./voiceActivity.ts"
 
 export const MediaDevice = Schema.Struct({
   deviceId: Schema.String,
@@ -90,6 +90,10 @@ export class Media extends Context.Service<Media, {
   // True while a remote audio track has speech. The track is pulled while
   // the stream runs.
   readonly remoteVoice: (track: TrackRef) => Stream.Stream<boolean>
+  // The value of the speaking indicator, from 0 to 1, for the microphone
+  // and for a remote audio track. See `voiceMeter`.
+  readonly localVoiceMeter: Stream.Stream<number>
+  readonly remoteVoiceMeter: (track: TrackRef) => Stream.Stream<number>
   // A sample of the connection to the SFU every 2 seconds, while a session
   // is open.
   readonly link: Stream.Stream<LinkSample>
@@ -195,7 +199,7 @@ export class Media extends Context.Service<Media, {
 
       // The local monitor track is the microphone's track also while the
       // broadcast is stopped, so it shows speech while the user is muted.
-      const localVoice = voiceActivity(Stream.switchMap(microphone.localMonitorTrack, meter.levels))
+      const localLevels = Stream.switchMap(microphone.localMonitorTrack, meter.levels)
 
       const mediaConnected = realtime.session.changes.pipe(
         Stream.map((session) => {
@@ -218,6 +222,8 @@ export class Media extends Context.Service<Media, {
         Stream.unwrap(
           Effect.map(realtime.pull({ ...track, location: "remote" }), (handle) => handle.track)
         )
+
+      const remoteLevels = (track: TrackRef) => Stream.switchMap(pull(track), meter.levels)
 
       // Every remote audio track plays through one element. Each track is
       // pulled while it is in the latest list.
@@ -250,8 +256,10 @@ export class Media extends Context.Service<Media, {
         selectMicrophone: (deviceId) => select(microphone, deviceId),
         selectCamera: (deviceId) => select(camera, deviceId),
         speech,
-        localVoice,
-        remoteVoice: (track) => voiceActivity(Stream.switchMap(pull(track), meter.levels)),
+        localVoice: voiceActivity(localLevels),
+        remoteVoice: (track) => voiceActivity(remoteLevels(track)),
+        localVoiceMeter: voiceMeter(localLevels),
+        remoteVoiceMeter: (track) => voiceMeter(remoteLevels(track)),
         link: realtime.stats().pipe(Stream.map(summarize)),
         mediaConnected,
         localTrack: (source) => source === "camera" ? camera.broadcastTrack : screenshare.video.broadcastTrack,

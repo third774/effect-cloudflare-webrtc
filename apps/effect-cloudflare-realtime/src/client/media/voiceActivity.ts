@@ -1,4 +1,4 @@
-import { Effect, Queue, RcRef, Schedule, type Scope, Stream } from "effect"
+import { Effect, Equal, PubSub, RcMap, RcRef, Schedule, type Scope, Stream } from "effect"
 
 // How often the level of the audio is measured.
 const sampleIntervalMillis = 50
@@ -55,6 +55,36 @@ export const voiceActivity = (levels: Stream.Stream<number>): Stream.Stream<bool
     Stream.changes
   )
 
+// The speaking indicator shows the voice on a scale from 0 to 1, linear in
+// decibels. The scale is full from `fullDecibels`, the level of normal
+// speech after the browser's gain control, so a user does not have to shout
+// to fill it. The quiet between words is below `quietDecibels`.
+export const quietDecibels = -45
+export const fullDecibels = -25
+
+export const meterLevel = (level: number): number => {
+  if (level <= 0) return 0
+  const decibels = 20 * Math.log10(level)
+  return Math.min(1, Math.max(0, (decibels - quietDecibels) / (fullDecibels - quietDecibels)))
+}
+
+// At each sample, the indicator keeps this part of its value. So it falls to
+// a twentieth in about 300 ms when the voice goes quiet.
+export const meterRelease = 0.6
+
+// The indicator goes up to a louder sample at once, and settles down slowly
+// after it, as the meter of a mixing desk does.
+export const nextMeter = (meter: number, level: number): number => Math.max(meterLevel(level), meter * meterRelease)
+
+// The indicator's value for each sample, from 0. It emits only changes of
+// at least a hundredth, so that silence writes nothing.
+export const voiceMeter = (levels: Stream.Stream<number>): Stream.Stream<number> =>
+  levels.pipe(
+    Stream.scan(() => 0, nextMeter),
+    Stream.map((meter) => Math.round(meter * 100) / 100),
+    Stream.changes
+  )
+
 export interface AudioMeter {
   // The level of the track's audio at each sample, while the stream runs.
   // The audio goes to an analyser only, so it does not play.
@@ -62,7 +92,8 @@ export interface AudioMeter {
 }
 
 // All measurements share one AudioContext. The meter makes it at the first
-// measurement and closes it after the last one.
+// measurement and closes it after the last one. The streams of one track
+// share one analyser.
 export const makeAudioMeter: Effect.Effect<AudioMeter, never, Scope.Scope> = Effect.gen(function*() {
   const context = yield* RcRef.make({
     acquire: Effect.acquireRelease(
@@ -74,8 +105,8 @@ export const makeAudioMeter: Effect.Effect<AudioMeter, never, Scope.Scope> = Eff
     )
   })
 
-  const levels = (track: MediaStreamTrack) =>
-    Stream.callback<number>((queue) =>
+  const analysers = yield* RcMap.make({
+    lookup: (track: MediaStreamTrack) =>
       Effect.gen(function*() {
         const audio = yield* RcRef.get(context)
         const analyser = yield* Effect.acquireRelease(
@@ -93,16 +124,23 @@ export const makeAudioMeter: Effect.Effect<AudioMeter, never, Scope.Scope> = Eff
           }),
           ({ source }) => Effect.sync(() => source.disconnect())
         ).pipe(Effect.map(({ analyser }) => analyser))
+        // A reader that falls behind gets only the newest levels.
+        const levels = yield* PubSub.sliding<number>(4)
         const samples = new Float32Array(analyser.fftSize)
         yield* Effect.sync(() => {
           analyser.getFloatTimeDomainData(samples)
-          Queue.offerUnsafe(queue, rootMeanSquare(samples))
+          PubSub.publishUnsafe(levels, rootMeanSquare(samples))
         }).pipe(
           Effect.repeat(Schedule.spaced(sampleIntervalMillis)),
           Effect.forkScoped
         )
+        return levels
       })
-    )
+  })
+
+  // Two tracks are different keys, also when their fields are the same.
+  const levels = (track: MediaStreamTrack) =>
+    Stream.unwrap(Effect.map(RcMap.get(analysers, Equal.byReferenceUnsafe(track)), Stream.fromPubSub))
 
   return { levels }
 })

@@ -431,40 +431,29 @@ code {
   opacity: 1;
 }
 
+/* The bars grow with --voice-level, from 0 to 1, which ShowOwnVoiceLevel or
+   ShowRemoteVoiceLevel sets. The middle bar is the tallest and the fastest,
+   and the outer bars follow it a little later. */
 .speaking-bar {
+  --bar-range: 0.5;
   width: 3px;
-  height: 0.75rem;
+  height: 0.9rem;
   border-radius: 2px;
   background: var(--speak);
   transform-origin: center;
-  animation: speaking 900ms ease-in-out infinite paused;
+  transform: scaleY(calc(0.25 + var(--bar-range) * var(--voice-level, 0)));
+  transition: transform 140ms ease-out;
 }
 
 .speaking-bar:nth-child(2) {
-  animation-delay: -300ms;
-}
-
-.speaking-bar:nth-child(3) {
-  animation-delay: -600ms;
-}
-
-.speaking-indicator.on .speaking-bar {
-  animation-play-state: running;
-}
-
-@keyframes speaking {
-  0%,
-  100% {
-    transform: scaleY(0.4);
-  }
-  50% {
-    transform: scaleY(1);
-  }
+  --bar-range: 0.75;
+  transition-duration: 60ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .speaking-bar {
-    animation: none;
+    transform: scaleY(0.6);
+    transition: none;
   }
 }
 

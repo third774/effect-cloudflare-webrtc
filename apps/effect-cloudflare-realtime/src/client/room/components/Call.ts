@@ -16,7 +16,13 @@ import { DeviceSelect } from "../../components/DeviceSelect.ts"
 import { Icon } from "../../components/Icon.ts"
 import { LocalMedia, Media } from "../../media/Media.ts"
 import { initialNetworkState, isPoor, LinkSample, NetworkState, nextNetworkState } from "../../media/networkQuality.ts"
-import { PlayRemoteAudio, ShowLocalVideo, ShowRemoteVideo } from "../../media/mounts.ts"
+import {
+  PlayRemoteAudio,
+  ShowLocalVideo,
+  ShowOwnVoiceLevel,
+  ShowRemoteVideo,
+  ShowRemoteVoiceLevel
+} from "../../media/mounts.ts"
 import { noSize, type Placement, placeTiles, Size } from "../layout.ts"
 import { type ConnectionEvent, RoomConnection } from "../RoomConnection.ts"
 import { commandShortcut, isApplePlatform, type Shortcut, shortcutOf, type ShortcutKeys } from "../shortcuts.ts"
@@ -261,6 +267,10 @@ interface MediaTile {
   readonly status: MediaStatus
   readonly speaking: boolean
   readonly video: TrackRef | null
+  // The audio that the speaking indicator measures. It is null for the
+  // tab's own tiles, which measure the microphone, and while the
+  // participant is muted.
+  readonly audio: TrackRef | null
 }
 
 // The last tile of a full grid: the participants that have no tile.
@@ -388,7 +398,7 @@ const mediaTileView = CallDef.fragment((h, tile: MediaTile, placement: Placement
     .children(
       video ?? avatar(h, tile.name),
       // Always in the tile, so that it does not move anything when it shows.
-      tile.kind === "camera" && speakingIndicator(h, tile.speaking),
+      tile.kind === "camera" && speakingIndicator(h, tile),
       h.figcaption.class("tile-label").children(
         tile.kind === "camera" && !tile.status.audioEnabled &&
           h.span.class("badge muted").attr("title", "Muted").children(Icon(h, "microphoneOff")),
@@ -403,8 +413,11 @@ const mediaTileView = CallDef.fragment((h, tile: MediaTile, placement: Placement
     )
 })
 
-const speakingIndicator = CallDef.fragment((h, speaking: boolean) =>
-  h.span.class("speaking-indicator", speaking && "on").attr("aria-hidden", "true").children(
+// The bars follow the level of the participant's voice.
+const speakingIndicator = CallDef.fragment((h, tile: MediaTile) =>
+  h.span.class("speaking-indicator", tile.speaking && "on").attr("aria-hidden", "true").onMount(
+    tile.self ? ShowOwnVoiceLevel() : ShowRemoteVoiceLevel({ track: tile.audio })
+  ).children(
     h.span.class("speaking-bar"),
     h.span.class("speaking-bar"),
     h.span.class("speaking-bar")
@@ -750,7 +763,8 @@ export const CallNoDeps = CallDef.make({
       connected: true,
       status: selfStatus,
       speaking: kind === "camera" && selfSpeaking,
-      video: null
+      video: null,
+      audio: null
     })
     const remoteTile = (participant: Participant, kind: MediaTile["kind"]): MediaTile => ({
       key: `${kind}-${participant.id}`,
@@ -760,7 +774,8 @@ export const CallNoDeps = CallDef.make({
       connected: participant.connected,
       status: participant.status,
       speaking: kind === "camera" && speaking.has(participant.id),
-      video: kind === "camera" ? participant.tracks.video : participant.tracks.screenVideo
+      video: kind === "camera" ? participant.tracks.video : participant.tracks.screenVideo,
+      audio: kind === "camera" && participant.status.audioEnabled ? participant.tracks.audio : null
     })
     // Every shared screen has a tile, also of a participant without a
     // camera tile.

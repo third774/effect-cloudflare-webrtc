@@ -229,7 +229,8 @@ all participants.
 ## Speaking
 
 While a participant speaks, the border of their tile is green, and a small
-animated icon shows in the tile's top right corner. In the list of people,
+icon with three bars shows in the tile's top right corner. The bars follow
+the level of the voice (see [Voice level](#voice-level)). In the list of people,
 their avatar has a green ring. The icon is always in the tile, and it only
 fades in and out, so nothing moves when it shows. A participant who speaks
 with a raised hand has the green border. The badge in the label still shows
@@ -238,7 +239,8 @@ the hand.
 **Measurement.** Each tab measures the audio itself, so the indicator does
 not wait for the room. All measurements of a tab share one `AudioContext`
 (`makeAudioMeter` in `src/client/media/voiceActivity.ts`), which reads the
-level of each track every 50 ms:
+level of each track every 50 ms. The speech detection and the speaking
+indicator of a track share one analyser:
 
 - The tab's own speech comes from the microphone's local monitor track
   (`Media.localVoice`). That track is the microphone's track also while the
@@ -251,6 +253,26 @@ level of each track every 50 ms:
 Speech starts after 2 loud samples in a row (100 ms) and stops after 16
 quiet samples in a row (800 ms), so the pauses between words do not stop it.
 A sample is loud from about -34 dBFS.
+
+### Voice level
+
+The bars of the speaking indicator show the voice on a scale from 0 to 1
+(`voiceMeter` in `src/client/media/voiceActivity.ts`):
+
+- The scale is linear in decibels. It is empty at -45 dBFS and below, the
+  quiet between words, and full at -25 dBFS and above. Normal speech after
+  the browser's gain control reaches -25 dBFS, so a user does not have to
+  shout to fill the bars.
+- The bars go up to a louder sample at once. When the voice goes quiet, they
+  keep 60% of their value at each sample, so they settle in about 300 ms.
+- The middle bar is the tallest and follows the level in 60 ms. The outer
+  bars follow it in 140 ms, so they move a little after it.
+
+The level changes up to 20 times a second, so it does not go through the
+Call model. The mounts `ShowOwnVoiceLevel` and `ShowRemoteVoiceLevel`
+(`src/client/media/mounts.ts`) set the CSS property `--voice-level` on the
+indicator, and only when the value changes by at least a hundredth. With
+`prefers-reduced-motion`, the bars do not move.
 
 **Muted notice.** When the user speaks while the microphone is muted, the
 notice "You are muted. Press ⌘D to unmute." shows above the controls, with
