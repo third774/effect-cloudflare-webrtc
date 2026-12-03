@@ -5,7 +5,7 @@ import * as Stream from "effect/Stream";
 import * as Screenshare from "../effect/client/Screenshare";
 import { FakeMediaBackend } from "./fakes/FakeMedia";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
-import { advance, eventually } from "./helpers";
+import { advance, eventually, eventuallyEffect } from "./helpers";
 
 import type { ScreenshareOptions } from "../effect/client/Screenshare";
 
@@ -141,6 +141,27 @@ describe("Screenshare", () => {
         yield* advance(5);
         expect(labels(audio)).toEqual(["silence"]);
         expect(yield* screenshare.video.isBroadcasting.get).toBe(true);
+      }).pipe(Effect.provide(media.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-49 a screen share with no audio disables the source when it ends",
+    () => {
+      const media = new FakeMediaBackend();
+      media.display = { audio: false };
+      return Effect.gen(function* () {
+        const { screenshare, video } = yield* start();
+        yield* screenshare.startBroadcasting;
+        yield* eventually(() => video.length === 2);
+        yield* screenshare.video.stopBroadcasting;
+        yield* advance(5);
+        expect(yield* screenshare.video.isBroadcasting.get).toBe(false);
+        media.tracks[0]?.end();
+        yield* eventuallyEffect(
+          Effect.map(screenshare.isSourceEnabled.get, (enabled) => !enabled)
+        );
+        expect(yield* screenshare.isSourceEnabled.get).toBe(false);
       }).pipe(Effect.provide(media.layer));
     }
   );
