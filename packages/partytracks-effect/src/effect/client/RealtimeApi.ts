@@ -179,11 +179,18 @@ const make = (config?: PartyTracksConfig) =>
             ? base
             : HttpClientRequest.bodyJsonUnsafe(base, options.body);
 
-        const response = yield* client.execute(httpRequest).pipe(
-          Effect.provideService(
-            HttpClient.TracerPropagationEnabled,
-            resolved.tracePropagation
-          ),
+        const { status, body } = yield* Effect.gen(function* () {
+          const response = yield* client
+            .execute(httpRequest)
+            .pipe(
+              Effect.provideService(
+                HttpClient.TracerPropagationEnabled,
+                resolved.tracePropagation
+              )
+            );
+          const body = yield* response.json.pipe(Effect.option);
+          return { status: response.status, body };
+        }).pipe(
           Effect.timeoutOrElse({
             duration: resolved.negotiationTimeout,
             orElse: () =>
@@ -201,8 +208,6 @@ const make = (config?: PartyTracksConfig) =>
           )
         );
 
-        const { status } = response;
-        const body = yield* response.json.pipe(Effect.option);
         yield* record({
           type: "response",
           endpoint,
