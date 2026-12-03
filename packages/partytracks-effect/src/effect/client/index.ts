@@ -43,6 +43,7 @@ export {
   NegotiationOutcomeUnknown,
   PeerConnectionFailed,
   SenderError,
+  SessionFailed,
   SinkError,
   TrackError,
   TransceiverNotFound,

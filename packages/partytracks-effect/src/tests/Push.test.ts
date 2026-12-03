@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
@@ -8,7 +9,12 @@ import * as Stream from "effect/Stream";
 
 import { PartyTracks } from "../effect/client/PartyTracks";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
-import { advance, makeTestEnvironment, waitForTag } from "./helpers";
+import {
+  advance,
+  eventually,
+  makeTestEnvironment,
+  waitForTag
+} from "./helpers";
 
 import type { PushedTrack, PushState } from "../effect/client/PartyTracks";
 import type { TrackMetadata } from "../effect/client/TrackMetadata";
@@ -624,4 +630,118 @@ describe("Push", () => {
       }).pipe(Effect.provide(env.layer));
     }
   );
+
+  it.effect("BUG-36 a push fails when the session fails", () => {
+    const env = makeTestEnvironment({ sessionRetry: Schedule.recurs(0) });
+    return Effect.gen(function* () {
+      env.sfu.respondAlways("/sessions/new", {
+        status: 503,
+        body: { errorCode: "internal_error" }
+      });
+      const partyTracks = yield* PartyTracks;
+      const pushed = yield* partyTracks.push(Stream.make(audio()));
+      const failed = yield* waitFor(pushed, "Failed");
+      expect(failed.error).toMatchObject({
+        _tag: "SessionFailed",
+        error: { _tag: "ApiResponseError", status: 503 }
+      });
+      // No new session is made, so the state stays failed.
+      yield* advance(1_000);
+      expect(yield* pushed.state.get).toMatchObject({ _tag: "Failed" });
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect("BUG-41 a failed push is not sent again after a reconnect", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      env.sfu.trackErrors.set("mic", { errorCode: "invalid_params" });
+      const partyTracks = yield* PartyTracks;
+      const pushed = yield* partyTracks.push(Stream.make(audio()), {
+        trackName: "mic"
+      });
+      yield* waitFor(pushed, "Failed");
+      expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+      env.peerConnections.latest().setConnectionState("failed");
+      yield* advance(1_000);
+      // A new session is made, and the failed track is not sent there.
+      expect(env.sfu.sessions.has("session-1")).toBe(true);
+      expect(
+        env.sfu.requestsTo("/tracks/new").map((r) => r.path.split("/")[2])
+      ).toEqual(["session-0"]);
+      expect(yield* pushed.state.get).toMatchObject({ _tag: "Failed" });
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect("BUG-45 the attempt count starts again on a new session", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      env.sfu.respondAlways("/tracks/new", {
+        status: 503,
+        body: { errorCode: "internal_error" }
+      });
+      const partyTracks = yield* PartyTracks;
+      const pushed = yield* partyTracks.push(Stream.make(audio()), {
+        trackName: "mic"
+      });
+      yield* waitFor(pushed, "Retrying");
+      yield* advance(260);
+      expect(yield* pushed.state.get).toMatchObject({
+        _tag: "Retrying",
+        attempt: 2
+      });
+      env.peerConnections.latest().setConnectionState("failed");
+      // The push waits for the new session before it tries again.
+      yield* waitFor(pushed, "WaitingForSession", 1_000);
+      const retrying = yield* waitFor(pushed, "Retrying", 1_000);
+      // The retry cycle of the new session starts at 1 again.
+      expect(retrying.attempt).toBe(1);
+      expect(env.sfu.requestsTo("/tracks/new").at(-1)?.path.split("/")[2]).toBe(
+        "session-1"
+      );
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect(
+    "BUG-45 a push waits for the session when its track arrives during Connecting",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/sessions/new", "hang");
+        const partyTracks = yield* PartyTracks;
+        const source = yield* makeSource;
+        const pushed = yield* partyTracks.push(source.stream);
+        yield* advance(10);
+        expect((yield* pushed.state.get)._tag).toBe("WaitingForTrack");
+        yield* source.emit(audio());
+        yield* advance(10);
+        expect((yield* pushed.state.get)._tag).toBe("WaitingForSession");
+        // When the session is open, the push starts there.
+        yield* waitFor(pushed, "Published", 6_000);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect("BUG-46 PUSH-06 the data poll interval is 100 ms at most", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      env.peerConnections.configure = (pc) => {
+        pc.sendersSendData = false;
+      };
+      const partyTracks = yield* PartyTracks;
+      const pushed = yield* partyTracks.push(Stream.make(audio()));
+      yield* waitFor(pushed, "WaitingForData");
+      // The poll interval grows to its maximum.
+      yield* advance(2_000);
+      const { sender } = env.peerConnections.latest().transceiver("0");
+      const calls = sender.statsCalls;
+      // Set the data right after a check, so the next check is a full
+      // interval away.
+      yield* eventually(() => sender.statsCalls > calls);
+      const startedAt = yield* Clock.currentTimeMillis;
+      sender.sendsData = true;
+      yield* waitFor(pushed, "Published", 1_000);
+      const elapsed = (yield* Clock.currentTimeMillis) - startedAt;
+      expect(elapsed).toBeLessThanOrEqual(100);
+    }).pipe(Effect.provide(env.layer));
+  });
 });

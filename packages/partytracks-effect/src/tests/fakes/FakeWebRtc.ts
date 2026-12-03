@@ -81,6 +81,8 @@ export class FakeSender implements RTCRtpSender {
   readonly parametersSet: Array<RTCRtpEncodingParameters[]> = [];
   /** Set to make the next `replaceTrack` or `setParameters` reject. */
   failNext: Error | undefined = undefined;
+  /** The number of `getStats` calls. */
+  statsCalls = 0;
   private encodings: RTCRtpEncodingParameters[];
 
   constructor(
@@ -106,6 +108,7 @@ export class FakeSender implements RTCRtpSender {
     };
   }
   getStats(): Promise<RTCStatsReport> {
+    this.statsCalls++;
     const report = new Map<string, unknown>();
     report.set("outbound", {
       type: "outbound-rtp",
