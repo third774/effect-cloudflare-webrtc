@@ -8,8 +8,10 @@ Durable Object run Effect programs. Each room is an
 [Effect Cluster](https://effect.website/docs/v4/api/platform-cloudflare/CloudflareCluster)
 entity, so every change to a room is a typed, saved entity message.
 
-Features: camera, microphone and screen sharing, device selection, mute and
-camera indicators, raised hands, a list of the people in the room, a grid
+Features: camera, microphone and screen sharing, device selection in the
+lobby and in the call (the "Settings" panel), mute and
+camera indicators, raised hands, poor connection indicators (see
+[Connection quality](#connection-quality)), a list of the people in the room, a grid
 that shows the most active participants (see [Stage](#stage)), and a room
 chat whose history the room keeps in its SQLite storage.
 
@@ -19,7 +21,7 @@ chat whose history the room keeps in its SQLite storage.
 Browser (Effect UI)                     Worker (Effect HttpRouter)
   HomePage ── New meeting / Join          /api/rooms/:roomId      → Room entity: Summary
   RoomPage ── lobby, owns devices         /api/rooms/:roomId/ws   → ClusterEntity.fetch (WebSocket)
-    Call ── stage, chat, controls         /partytracks/*          → Realtime SFU (signed)
+    Call ── stage, chat, controls         /realtime/*          → Realtime SFU (signed)
       │  WebSocket: Announced, PostedChat, Spoke  │
       │  ◄── Welcomed, ChangedParticipants, ...   ▼
       │                                    ClusterEntity Durable Object (one per room)
@@ -46,6 +48,8 @@ Browser (Effect UI)                     Worker (Effect HttpRouter)
   Schema data only.
   `mounts.ts` attaches tracks to `<video>` and `<audio>` elements.
   `voiceActivity.ts` measures the level of the microphone's audio.
+  `networkQuality.ts` tells from the connection statistics whether the
+  tab's connection is poor.
 - `src/client/room/RoomConnection.ts` – the room WebSocket as an Effect
   `Stream`. It reconnects after a drop with its resume token, sends a
   heartbeat that the room answers without waking up, and opens a new socket
@@ -187,6 +191,12 @@ highest, and one tile that counts the others. A click on that tile opens
 the list of people. Shared screens are not in the grid, and each one always
 shows.
 
+**Your own screen share.** The tab does not show its own share at full
+size. A share of the entire screen, or of the window with the call, also
+captures the call, so a full-size picture shows the screen inside itself
+again and again. The tile has a small live preview, the text "You are
+sharing your screen" and a "Stop sharing" button.
+
 **Activity.** Each participant has `lastActiveAt`, the room's time of its
 last activity:
 
@@ -213,6 +223,38 @@ the participant with the more recent activity ranks higher.
 
 The tab pulls video only for the tiles that it shows. It plays the audio of
 all participants.
+
+## Connection quality
+
+A tile and the list of people show an icon when the participant's connection
+is poor. On the tab's own tile, the title is "Your connection is poor".
+
+Each tab measures its own connection, and sends the result in the `network`
+field of its `MediaStatus` (`Good` or `Poor`). A status without `network`,
+from a stored member or from a tab of an older version, decodes as `Good`.
+
+**Samples.** Every 2 seconds, `Media.link` reads the statistics of the SFU
+session (`realtime.stats()` of `effect-cloudflare-webrtc`) and keeps:
+
+- the round trip to the SFU, from the selected ICE candidate pair;
+- the loss on the way to the SFU, from the SFU's receiver reports for the
+  pushed tracks;
+- the loss on the way from the SFU, for each participant that the tab pulls.
+
+A loss counts only when at least 20 packets were sent or expected in the
+sample.
+
+**Rules.** A sample is poor when one of these is true:
+
+- The round trip is 400 ms or more.
+- 5% or more of the packets to the SFU are lost.
+- 5% or more of the packets from the SFU are lost for each pulled
+  participant. A participant whose own status is `Poor` does not count,
+  because its media can lose packets before they get to the SFU.
+
+The status changes to `Poor` after 2 poor samples in a row, and back to
+`Good` after 3 good samples in a row. While the peer connection to the SFU
+is down or is made again, the status is `Poor` at once.
 
 ## Run it locally
 
@@ -263,7 +305,7 @@ The browser sends its spans through the `/otlp` proxy of the Vite server
 (`src/worker/Tracing.ts`). Trace context goes from the browser to the
 room in these ways:
 
-- HTTP requests, such as the partytracks calls, have a `traceparent` header.
+- HTTP requests, such as the calls to the Realtime SFU, have a `traceparent` header.
 - A browser cannot set headers on a WebSocket request, so the socket sends
   its `traceparent` in the query string. The Worker moves it to the header
   and gives the room's object its own span as the parent.
@@ -296,7 +338,7 @@ cf deploy --secrets-file .dev.vars
 
 ## Notes
 
-- `/partytracks/*` signs requests with the SFU token and gives TURN
+- `/realtime/*` signs requests with the SFU token and gives TURN
   credentials to anyone who can reach the Worker. Put the app behind
   Cloudflare Access or add your own auth before you share it widely.
 - Effect UI is in public preview and is installed from pkg.pr.new snapshots

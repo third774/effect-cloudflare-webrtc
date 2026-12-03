@@ -3,8 +3,9 @@ import { Command, Component, Head, Subscription, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Input, Toggle } from "@effect/ui-kit"
 import { Effect, Layer, Schema, Stream } from "effect"
+import { DeviceSelect } from "../../components/DeviceSelect.ts"
 import { Icon } from "../../components/Icon.ts"
-import { LocalMedia, Media, type MediaDevice } from "../../media/Media.ts"
+import { LocalMedia, Media } from "../../media/Media.ts"
 import { ShowLocalVideo } from "../../media/mounts.ts"
 import { AppNavigation } from "../../navigation.ts"
 import { Call } from "../../room/components/Call.ts"
@@ -98,30 +99,6 @@ const RoomPageDef = Html.component({
   // only when the user clicks "Join now". The devices are read again.
   restore: (model): RoomPageModel => ({ ...model, phase: "Lobby", nameError: null, local: null })
 })
-
-const DeviceSelect = RoomPageDef.fragment((h, options: {
-  readonly label: string
-  readonly devices: ReadonlyArray<MediaDevice>
-  readonly selected: string | null
-  readonly onPick: (deviceId: string) => typeof RoomPageMessage.Type
-}) =>
-  h.label.class("field").children(
-    h.span.class("field-label").children(options.label),
-    h.select.class("input")
-      .disabled(options.devices.length === 0)
-      .on("change", ({ value }) => options.onPick(value))
-      .children(
-        options.devices.length === 0
-          ? h.option.attr("value", "").children("No devices found")
-          : options.devices.map((device) =>
-            h.option.key(device.deviceId)
-              .attr("value", device.deviceId)
-              .prop("selected", device.deviceId === options.selected)
-              .children(device.label)
-          )
-      )
-  )
-)
 
 const lobbyView = RoomPageDef.fragment((h, model: { readonly name: string; readonly nameError: string | null; readonly local: LocalMedia | null }) => {
   const local = model.local
@@ -236,6 +213,8 @@ export const RoomPageNoDeps = RoomPageDef.make({
         onEmit: {
           RequestedMicrophone: ({ enabled }) => RoomPageMessage.RequestedCallMicrophone({ enabled }),
           RequestedCamera: ({ enabled }) => RoomPageMessage.RequestedCallCamera({ enabled }),
+          PickedMicrophone: ({ deviceId }) => RoomPageMessage.PickedMicrophone({ deviceId }),
+          PickedCamera: ({ deviceId }) => RoomPageMessage.PickedCamera({ deviceId }),
           RequestedScreenshare: ({ enabled }) => RoomPageMessage.RequestedCallScreenshare({ enabled }),
           Left: () => RoomPageMessage.LeftCall()
         }

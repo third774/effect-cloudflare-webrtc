@@ -1,6 +1,6 @@
 // The page of the live tests on the plain API. It has the same
 // `window.live` functions as `page.ts`, which uses the Effect API.
-import { createPartyTracks } from "../src/client/index";
+import { createRealtime } from "../src/client/index";
 import { writable } from "../src/client/Readable";
 
 import type {
@@ -12,7 +12,7 @@ import type {
 } from "../src/client/index";
 import type { LiveApi, PlannedFailure } from "./api";
 
-const partyTracks = createPartyTracks({ prefix: "/partytracks" });
+const realtime = createRealtime({ prefix: "/realtime" });
 
 const log: string[] = [];
 const note = (message: string) => {
@@ -92,7 +92,7 @@ const describe = (state: { readonly _tag: string; readonly error?: unknown }) =>
   }`;
 
 async function receivedBytes(track: MediaStreamTrack): Promise<number> {
-  const state = partyTracks.session.get();
+  const state = realtime.session.get();
   if (state._tag !== "Open") return 0;
   const receiver = state.peerConnection
     .getReceivers()
@@ -120,7 +120,7 @@ const live: LiveApi = {
   publishedMetadata,
 
   publish: async (trackName: string) => {
-    const pushed = partyTracks.push(canvasTrack(), { trackName });
+    const pushed = realtime.push(canvasTrack(), { trackName });
     pushes.set(trackName, pushed);
     pushed.state.subscribe((state) => {
       note(`push ${trackName}: ${describe(state)}`);
@@ -156,7 +156,7 @@ const live: LiveApi = {
 
   subscribe: async (name: string, metadata: TrackMetadata) => {
     const target = writable<TrackMetadata | undefined>(metadata);
-    const pulled = partyTracks.pull(target);
+    const pulled = realtime.pull(target);
     const tracks: MediaStreamTrack[] = [];
     pulls.set(name, { pulled, metadata: target, tracks });
     const video = document.createElement("video");
@@ -211,8 +211,19 @@ const live: LiveApi = {
         );
   },
 
+  stats: (interval: number) =>
+    new Promise((resolve) => {
+      const stop = realtime.onStats(
+        (stats) => {
+          stop();
+          resolve(stats);
+        },
+        { interval }
+      );
+    }),
+
   session: async () => {
-    const state = partyTracks.session.get();
+    const state = realtime.session.get();
     return {
       tag: state._tag,
       sessionId: state._tag === "Open" ? state.sessionId : undefined,
@@ -225,7 +236,7 @@ const live: LiveApi = {
    * browser sends no event for a local `close()`, so the event is made here.
    */
   killConnection: () => {
-    const state = partyTracks.session.get();
+    const state = realtime.session.get();
     if (state._tag !== "Open") return false;
     state.peerConnection.close();
     state.peerConnection.dispatchEvent(new Event("connectionstatechange"));
@@ -233,7 +244,7 @@ const live: LiveApi = {
   },
 
   history: async (): Promise<ReadonlyArray<ApiHistoryEntry>> =>
-    partyTracks.getApiHistory()
+    realtime.getApiHistory()
 };
 
 window.live = live;

@@ -3,13 +3,10 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Stream from "effect/Stream";
 
 import { DevicePreferences } from "../../effect/client/DevicePreferences";
-import { PartyTracks as Core } from "../../effect/client/PartyTracks";
+import { Realtime as Core } from "../../effect/client/Realtime";
 import { RealtimeApi } from "../../effect/client/RealtimeApi";
 import { runtimeServices } from "../../client/internal";
-import {
-  coreConfig,
-  createPartyTracksFromLayer
-} from "../../client/PartyTracks";
+import { coreConfig, createRealtimeFromLayer } from "../../client/Realtime";
 import { makeSources } from "../../client/sources";
 import { FakeMediaBackend } from "../fakes/FakeMedia";
 import { fakePrefix, FakeSfu } from "../fakes/FakeSfu";
@@ -18,7 +15,7 @@ import {
   makeFakePeerConnections
 } from "../fakes/FakeWebRtc";
 
-import type { PartyTracksOptions } from "../../client/PartyTracks";
+import type { RealtimeOptions } from "../../client/Realtime";
 
 /** Waits until the check passes. The plain API runs on real time. */
 export async function until<A>(
@@ -40,7 +37,7 @@ export const sleep = (millis: number) =>
   new Promise((resolve) => setTimeout(resolve, millis));
 
 /** The plain client on the fake SFU and the fake peer connections. */
-export function makePlainClient(options: PartyTracksOptions = {}) {
+export function makePlainClient(options: RealtimeOptions = {}) {
   const sfu = new FakeSfu();
   const fake = makeFakePeerConnections();
   const config = { ...coreConfig(options), prefix: fakePrefix };
@@ -52,7 +49,7 @@ export function makePlainClient(options: PartyTracksOptions = {}) {
   return {
     sfu,
     peerConnections: fake.control,
-    partyTracks: createPartyTracksFromLayer(options, layer)
+    realtime: createRealtimeFromLayer(options, layer)
   };
 }
 

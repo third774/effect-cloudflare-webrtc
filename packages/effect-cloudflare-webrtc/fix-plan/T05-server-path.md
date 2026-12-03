@@ -6,14 +6,14 @@
 
 ## Files you own
 
-- `src/server/routePartyTracksRequest.ts`
+- `src/server/routeRealtimeRequest.ts`
 - `src/tests/server.test.ts`
 
 ## Read first
 
 - 02: `#### BUG-54`.
 - 05: section 7 (server). 06: Q-16 to Q-16c.
-- `src/server/routePartyTracksRequest.ts`: how `path` is made from the
+- `src/server/routeRealtimeRequest.ts`: how `path` is made from the
   request URL, the session lock, and `forward()`.
 
 ## The problem
@@ -35,7 +35,7 @@ request acts on session B.
   - `%5c` or `%5C` (an encoded `\`), or a literal `\`,
   - a segment that is `.` or `..`, also encoded (`%2e`, `%2E`).
 - The response of a refusal is `400` with the JSON body
-  `{ errorCode: "partytracks_invalid_path", errorDescription: "..." }`, in
+  `{ errorCode: "realtime_invalid_path", errorDescription: "..." }`, in
   the same form as the other errors of the route (use the `json` helper).
 - The check applies with and without `lockSessionToInitiator`.
 - Normal requests of the client (`sessions/new`, `sessions/<id>`,

@@ -8,11 +8,7 @@ import {
 
 import { isReadable, Store } from "../client/Readable";
 
-import type {
-  PartyTracks,
-  PulledTrack,
-  PushedTrack
-} from "../client/PartyTracks";
+import type { Realtime, PulledTrack, PushedTrack } from "../client/Realtime";
 import type { Readable } from "../client/Readable";
 import type { PullState, PushState, TrackMetadata } from "../client/types";
 
@@ -46,7 +42,7 @@ const noTrack = new Store<MediaStreamTrack | undefined>(undefined);
  * applied to the sender.
  */
 export function usePushedTrack(
-  partyTracks: PartyTracks,
+  realtime: Realtime,
   source: MediaStreamTrack | Readable<MediaStreamTrack | undefined> | undefined,
   options: { sendEncodings?: RTCRtpEncodingParameters[] } = {}
 ): { metadata: TrackMetadata | undefined; state: PushState } {
@@ -68,7 +64,7 @@ export function usePushedTrack(
 
   useEffect(() => {
     appliedEncodings.current = JSON.stringify(latestEncodings.current ?? null);
-    const handle = partyTracks.push(current, {
+    const handle = realtime.push(current, {
       sendEncodings: latestEncodings.current
     });
     setPushed(handle);
@@ -76,7 +72,7 @@ export function usePushedTrack(
       setPushed(undefined);
       void handle.close();
     };
-  }, [partyTracks, current]);
+  }, [realtime, current]);
 
   useEffect(() => {
     if (pushed === undefined || appliedEncodings.current === encodings) return;
@@ -102,7 +98,7 @@ export function usePushedTrack(
  * track.
  */
 export function usePulledTrack(
-  partyTracks: PartyTracks,
+  realtime: Realtime,
   metadata: TrackMetadata | undefined,
   options: { preferredRid?: string } = {}
 ): { track: MediaStreamTrack | undefined; state: PullState } {
@@ -127,7 +123,7 @@ export function usePulledTrack(
 
   useEffect(() => {
     appliedRid.current = latestRid.current ?? "";
-    const handle = partyTracks.pull(target, {
+    const handle = realtime.pull(target, {
       preferredRid: latestRid.current
     });
     setPulled(handle);
@@ -135,7 +131,7 @@ export function usePulledTrack(
       setPulled(undefined);
       void handle.close();
     };
-  }, [partyTracks, target]);
+  }, [realtime, target]);
 
   const nextRid = options.preferredRid ?? "";
   useEffect(() => {

@@ -6,7 +6,7 @@ import { FakeMediaStreamTrack } from "../fakes/FakeWebRtc";
 import { makePlainClient, sleep, until } from "./helpers";
 
 import type { LogEntry } from "../../client/logging";
-import type { PartyTracks } from "../../client/PartyTracks";
+import type { Realtime } from "../../client/Realtime";
 import type { TrackMetadata } from "../../client/types";
 
 const audio = () => new FakeMediaStreamTrack("audio");
@@ -16,10 +16,10 @@ const remote = (trackName: string): TrackMetadata => ({
   location: "remote"
 });
 
-const clients: PartyTracks[] = [];
+const clients: Realtime[] = [];
 const client = (...args: Parameters<typeof makePlainClient>) => {
   const made = makePlainClient(...args);
-  clients.push(made.partyTracks);
+  clients.push(made.realtime);
   return made;
 };
 afterEach(async () => {
@@ -27,10 +27,10 @@ afterEach(async () => {
   setLogLevel("warn");
 });
 
-describe("plain createPartyTracks", () => {
+describe("plain createRealtime", () => {
   it("push gives the metadata as a Readable, and close closes the track", async () => {
-    const { sfu, partyTracks } = client();
-    const pushed = partyTracks.push(audio(), { trackName: "mic" });
+    const { sfu, realtime } = client();
+    const pushed = realtime.push(audio(), { trackName: "mic" });
     expect(pushed.trackName).toBe("mic");
     expect(pushed.state.get()).toEqual({ _tag: "WaitingForTrack" });
     expect(pushed.metadata.get()).toBeUndefined();
@@ -44,13 +44,13 @@ describe("plain createPartyTracks", () => {
       location: "remote"
     };
     expect(seen).toEqual([undefined, metadata]);
-    expect(partyTracks.session.get()).toMatchObject({
+    expect(realtime.session.get()).toMatchObject({
       _tag: "Open",
       sessionId: "session-0"
     });
 
     // A second track stays, so that the session can negotiate the close.
-    const kept = partyTracks.push(audio());
+    const kept = realtime.push(audio());
     await until(() => kept.metadata.get());
     await pushed.close();
     await until(() => sfu.requestsTo("/tracks/close").length === 1);
@@ -59,9 +59,9 @@ describe("plain createPartyTracks", () => {
   });
 
   it("push with a Readable waits for a track, and a new track replaces it with no negotiation", async () => {
-    const { sfu, peerConnections, partyTracks } = client();
+    const { sfu, peerConnections, realtime } = client();
     const source = writable<MediaStreamTrack | undefined>(undefined);
-    const pushed = partyTracks.push(source);
+    const pushed = realtime.push(source);
     await sleep(20);
     expect(pushed.state.get()._tag).toBe("WaitingForTrack");
     expect(sfu.requestsTo("/tracks/new")).toHaveLength(0);
@@ -76,8 +76,8 @@ describe("plain createPartyTracks", () => {
   });
 
   it("a push that is closed immediately makes no request", async () => {
-    const { sfu, partyTracks } = client();
-    const pushed = partyTracks.push(audio());
+    const { sfu, realtime } = client();
+    const pushed = realtime.push(audio());
     await pushed.close();
     await sleep(20);
     expect(sfu.requestsTo("/tracks/new")).toHaveLength(0);
@@ -85,9 +85,9 @@ describe("plain createPartyTracks", () => {
   });
 
   it("pull gives the track as a Readable, and new metadata pulls again", async () => {
-    const { sfu, partyTracks } = client();
+    const { sfu, realtime } = client();
     const metadata = writable<TrackMetadata | undefined>(undefined);
-    const pulled = partyTracks.pull(metadata, { preferredRid: "h" });
+    const pulled = realtime.pull(metadata, { preferredRid: "h" });
     await sleep(20);
     expect(pulled.state.get()).toEqual({ _tag: "WaitingForMetadata" });
 
@@ -109,8 +109,8 @@ describe("plain createPartyTracks", () => {
   });
 
   it("PULL-09 setPreferredRid resolves, and rejects with the error of the SFU", async () => {
-    const { sfu, partyTracks } = client();
-    const pulled = partyTracks.pull(remote("camera"));
+    const { sfu, realtime } = client();
+    const pulled = realtime.pull(remote("camera"));
     await until(() => pulled.track.get());
     await pulled.setPreferredRid("q");
     expect(sfu.requestsTo("/tracks/update")).toHaveLength(1);
@@ -128,48 +128,65 @@ describe("plain createPartyTracks", () => {
   });
 
   it("the API events, the history, and the transceivers are given", async () => {
-    const { partyTracks } = client({ maxApiHistory: 3 });
+    const { realtime } = client({ maxApiHistory: 3 });
     const events: string[] = [];
     const directions: string[] = [];
-    const stopEvents = partyTracks.onApiEvent((entry) =>
+    const stopEvents = realtime.onApiEvent((entry) =>
       events.push(`${entry.type} ${entry.endpoint.split("/").at(-1)}`)
     );
-    partyTracks.onTransceiver((event) => directions.push(event.direction));
-    const pushed = partyTracks.push(audio());
+    realtime.onTransceiver((event) => directions.push(event.direction));
+    const pushed = realtime.push(audio());
     await until(() => pushed.metadata.get());
     expect(events).toContain("request new");
     expect(directions).toEqual(["send"]);
-    expect(partyTracks.getApiHistory()).toHaveLength(3);
+    expect(realtime.getApiHistory()).toHaveLength(3);
 
     stopEvents();
     const count = events.length;
-    const pulled = partyTracks.pull(remote("camera"));
+    const pulled = realtime.pull(remote("camera"));
     await until(() => pulled.track.get());
     expect(events).toHaveLength(count);
     expect(directions).toEqual(["send", "receive"]);
   });
 
+  it("onStats gives the statistics of the open session until it is stopped", async () => {
+    const { realtime } = client();
+    const sessions: string[] = [];
+    const stop = realtime.onStats((stats) => sessions.push(stats.sessionId), {
+      interval: 5
+    });
+    const pushed = realtime.push(audio());
+    await until(() => sessions.length > 0);
+    expect(pushed.metadata.get()?.sessionId).toBe(sessions[0]);
+
+    stop();
+    await sleep(20);
+    const count = sessions.length;
+    await sleep(20);
+    expect(sessions).toHaveLength(count);
+  });
+
   it("API-05 Q-12 onAuthRedirect is called for a redirect, and the request is tried again", async () => {
     let redirects = 0;
-    const { sfu, partyTracks } = client({
+    const { sfu, realtime } = client({
       onAuthRedirect: () => redirects++,
       retry: { initialDelay: 5 }
     });
     sfu.respondOnce("/sessions/new", "redirect");
-    const pushed = partyTracks.push(audio());
+    const pushed = realtime.push(audio());
     await until(() => pushed.metadata.get());
     expect(redirects).toBe(1);
   });
 
   it("the retry option limits the attempts, and the state becomes Failed", async () => {
-    const { sfu, partyTracks } = client({
+    const { sfu, realtime } = client({
       retry: { initialDelay: 1, maxAttempts: 2 }
     });
     sfu.respondAlways("/tracks/new", {
       status: 503,
       body: { errorCode: "temporarily_unavailable_error" }
     });
-    const pushed = partyTracks.push(audio());
+    const pushed = realtime.push(audio());
     const failed = await until(() => {
       const state = pushed.state.get();
       return state._tag === "Failed" ? state : undefined;
@@ -179,20 +196,20 @@ describe("plain createPartyTracks", () => {
   });
 
   it("dispose closes the handles and the session", async () => {
-    const { peerConnections, partyTracks } = makePlainClient();
-    const pushed = partyTracks.push(audio());
+    const { peerConnections, realtime } = makePlainClient();
+    const pushed = realtime.push(audio());
     await until(() => pushed.metadata.get());
-    await partyTracks.dispose();
+    await realtime.dispose();
     expect(pushed.state.get()).toEqual({ _tag: "Closed" });
     expect(peerConnections.latest().signalingState).toBe("closed");
   });
 
   it("BUG-52 a failed setSendEncodings is logged", async () => {
     const entries: LogEntry[] = [];
-    const { peerConnections, partyTracks } = client({
+    const { peerConnections, realtime } = client({
       logger: (entry) => entries.push(entry)
     });
-    const pushed = partyTracks.push(audio());
+    const pushed = realtime.push(audio());
     await until(() => pushed.metadata.get());
     const { sender } = peerConnections.latest().transceiver("0");
     entries.length = 0;
@@ -207,10 +224,10 @@ describe("plain createPartyTracks", () => {
 
   it("BUG-52 a failed setPreferredRid is logged", async () => {
     const entries: LogEntry[] = [];
-    const { sfu, partyTracks } = client({
+    const { sfu, realtime } = client({
       logger: (entry) => entries.push(entry)
     });
-    const pulled = partyTracks.pull(remote("camera"));
+    const pulled = realtime.pull(remote("camera"));
     await until(() => pulled.track.get());
     entries.length = 0;
 
@@ -230,13 +247,13 @@ describe("plain createPartyTracks", () => {
 
   it("LOG-01 LOG-02 Q-15 the logger option gets the logs of the level and above", async () => {
     const entries: LogEntry[] = [];
-    const { sfu, partyTracks } = client({
+    const { sfu, realtime } = client({
       logLevel: "info",
       logger: (entry) => entries.push(entry),
       retry: { initialDelay: 1 }
     });
     sfu.respondOnce("/sessions/new", "network-error");
-    const pushed = partyTracks.push(audio());
+    const pushed = realtime.push(audio());
     await until(() => pushed.metadata.get());
     const levels = new Set(entries.map((entry) => entry.level));
     expect(levels.has("warn")).toBe(true);
@@ -248,18 +265,18 @@ describe("plain createPartyTracks", () => {
   it("LOG-01 setLogLevel is the level of a client with no logLevel option", async () => {
     const entries: LogEntry[] = [];
     setLogLevel("none");
-    const { sfu, partyTracks } = client({
+    const { sfu, realtime } = client({
       logger: (entry) => entries.push(entry),
       retry: { initialDelay: 1 }
     });
     sfu.respondOnce("/sessions/new", "network-error");
-    const pushed = partyTracks.push(audio());
+    const pushed = realtime.push(audio());
     await until(() => pushed.metadata.get());
     expect(entries).toEqual([]);
 
     setLogLevel("warn");
     sfu.respondOnce("/tracks/new", "network-error");
-    const second = partyTracks.push(audio());
+    const second = realtime.push(audio());
     await until(() => second.metadata.get());
     expect(entries.length).toBeGreaterThan(0);
     expect(entries.every((entry) => entry.level !== "info")).toBe(true);

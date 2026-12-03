@@ -368,10 +368,10 @@ Related: BUG-11.
 
 Fixed in `c20c18c`. Tests: `BUG-36 a pull fails when the session fails`, `BUG-36 a push fails when the session fails`, `BUG-36 pushStream and pullStream fail when the session fails`.
 
-When the session state is `Failed`, `src/effect/client/PartyTracks.ts:252-260`
+When the session state is `Failed`, `src/effect/client/Realtime.ts:252-260`
 changes it to `Option.none()`, the same value as "no session yet". Each push
 and pull stays in `WaitingForSession` forever. `pushStream` and `pullStream`
-never fail, but their documentation (`PartyTracks.ts:593`, `:620-621`, and 04) says that they fail.
+never fail, but their documentation (`Realtime.ts:593`, `:620-621`, and 04) says that they fail.
 
 After `Failed`, the session supervisor waits forever (`Session.ts:302`). The
 `RcRef` stays held while a push or pull is open (`Session.ts:305-314`), so no
@@ -413,7 +413,7 @@ in 03 says that `SubscriptionRef` gives this property, which is not correct
 for Effect 4.
 
 The push and pull `state`, `metadata`, and `track` streams
-(`PartyTracks.ts:423-427`, `:559-563`, `:581`) are built the same way. A slow
+(`Realtime.ts:423-427`, `:559-563`, `:581`) are built the same way. A slow
 consumer gets each old value, and its queue keeps old `MediaStreamTrack` and
 transceiver objects in memory. After a reconnect, a slow consumer of
 `pushed.metadata` can get the `Published` value of the closed session. A probe
@@ -429,7 +429,7 @@ Fixed in `2d73d86`. Tests: `BUG-39 a per-track invalid_session_description of a 
 (pull) fail only the request entry with a `TrackError`. They do not call
 `fail`, so the session is not replaced. `errorAction.ts:66-67` maps a
 per-track `session_error` or `invalid_session_description` to
-`ReplaceSession`. `PartyTracks.ts:379-383` (push) and `:513-517` (pull) then
+`ReplaceSession`. `Realtime.ts:379-383` (push) and `:513-517` (pull) then
 set `WaitingForSession` and wait for a new session.
 
 No new session comes, so the track stays in `WaitingForSession` while the
@@ -442,7 +442,7 @@ Related: BUG-11.
 
 Fixed in `3c47efe` and `b07384c` (the core), and `6424130` (the React hooks). Tests: `BUG-40 BUG-42 closing a pull during the late update does not wait for tracks/update`, `BUG-40 BUG-42 closing a push during the late apply does not wait for setParameters`, `BUG-40 setPreferredRid during Negotiating is applied`, `BUG-40 setSendEncodings during Negotiating is applied`, `BUG-40 usePushedTrack and usePulledTrack apply a change during negotiation`, `BUG-40 usePushedTrack keeps the value before a failed call as applied`, `BUG-40 usePushedTrack sends a new value after a failed call`.
 
-A push attempt reads `encodings` when it starts (`PartyTracks.ts:333`).
+A push attempt reads `encodings` when it starts (`Realtime.ts:333`).
 `published` is set only after the negotiation (`:337-340`).
 `setSendEncodings` (`:428-443`) stores the value, then returns with success
 when `published` is empty. Nothing applies the stored value later in that
@@ -466,13 +466,13 @@ Related: BUG-14, BUG-20.
 Fixed in `c20c18c`. Tests: `BUG-41 a failed pull is not requested again after a reconnect`, `BUG-41 a failed push is not sent again after a reconnect`.
 
 04 says that `Failed` means "no more attempts are made". But `publishOn` and
-`pullOn` set `Failed` (`PartyTracks.ts:383`, `:513-518`) and return normally.
+`pullOn` set `Failed` (`Realtime.ts:383`, `:513-518`) and return normally.
 The `publisher` (`:395-405`) and `puller` (`:527-540`) fibers stay subscribed
 to the session. After a reconnect, the state changes from `Failed` to
 `WaitingForSession`, and the failed track is sent to the SFU again.
 
 Only a failure of the source or of the metadata stream is final
-(`PartyTracks.ts:413`, `:550`). `pushStream` and `pullStream` stop at the
+(`Realtime.ts:413`, `:550`). `pushStream` and `pullStream` stop at the
 first `Failed`, so they hide the defect. Code that reads `state` directly
 sees it.
 
@@ -480,7 +480,7 @@ sees it.
 
 Fixed in `20112e1`. Tests: `BUG-42 a pull interrupted after the request is sent is closed when the response arrives`, `BUG-42 a push interrupted after the request is sent is closed when the response arrives`, `BUG-42 a push interrupted before the batch is sent is not sent`, `BUG-42 a push starts on the new session without a wait for the old request`, `BUG-42 closing a pull during negotiation does not wait for the response`, `BUG-42 closing a push during negotiation does not wait for the response`, `BUG-42 React Strict Mode on an open session sends one track`.
 
-`PartyTracks.ts:329-336` (push) and `src/effect/client/internal/Session.ts:148-151`
+`Realtime.ts:329-336` (push) and `src/effect/client/internal/Session.ts:148-151`
 (pull) put `negotiator.push` and `negotiator.pull` in the acquire step of
 `Effect.acquireRelease`. Thus the full request cannot be interrupted: the
 batch delay, the wait for the queue, the HTTP request (up to 5 s), the SDP
@@ -514,7 +514,7 @@ Fixed in `3c47efe`. Tests: `BUG-43 a new pull of the same track after the last c
 
 04 says that, for pulls of the same track, the last `setPreferredRid` call of
 any pull sets the layer. But each pull handle has its own `preferredRid`
-`Ref` (`PartyTracks.ts:459`). On a new session, the first handle that gets
+`Ref` (`Realtime.ts:459`). On a new session, the first handle that gets
 the `RcMap` entry (`Session.ts:138-153`) supplies the RID. The RIDs of the
 other handles are not sent.
 
@@ -553,7 +553,7 @@ Related: BUG-22.
 
 Fixed in `c20c18c`. Tests: `BUG-45 a push waits for the session when its track arrives during Connecting`, `BUG-45 the attempt count starts again on a new session`, `BUG-45 the attempt count starts again on new metadata`.
 
-- `attempts` (`PartyTracks.ts:298`, `:467`) is reset only after a success
+- `attempts` (`Realtime.ts:298`, `:467`) is reset only after a success
   (`:348`, `:483`). It is not reset when the session or the pull target
   changes. Each `Effect.retry` (`:375-378`, `:509-512`) starts its schedule
   again, but the `attempt` number continues from the old count. Example:
@@ -569,7 +569,7 @@ Fixed in `c20c18c`. Tests: `BUG-45 a push waits for the session when its track a
 Fixed in `c20c18c`. Test: `BUG-46 PUSH-06 the data poll interval is 100 ms at most`.
 
 PUSH-06 in 01 says that the interval grows to a maximum of 100 ms.
-`PartyTracks.ts:279` uses a maximum of 500 ms. No decision in this wiki
+`Realtime.ts:279` uses a maximum of 500 ms. No decision in this wiki
 records the change. `Published` can come up to about 500 ms after the track
 starts to send data.
 
@@ -645,7 +645,7 @@ Deferred on 2026-12-03. No fix is planned yet.
 is correct for the first value, but it also drops a later change from a value
 to `undefined`. The core API cannot get "no value" in a different way.
 
-- Pull (`src/client/PartyTracks.ts:297`): after `metadata.set(undefined)`, the
+- Pull (`src/client/Realtime.ts:297`): after `metadata.set(undefined)`, the
   pull stays `Live` with the old track, and no close is sent. A probe showed
   0 close requests.
 - `usePulledTrack` (`src/react/index.ts:111-117`): when the `metadata` prop
@@ -653,7 +653,7 @@ to `undefined`. The core API cannot get "no value" in a different way.
 - `AudioSink.attach` (`src/client/sources.ts:456`): when the input becomes
   `undefined` (for example `pulled.track` after `Closed`), the old track
   stays in the element.
-- Push (`src/client/PartyTracks.ts:262`) and `usePushedTrack`
+- Push (`src/client/Realtime.ts:262`) and `usePushedTrack`
   (`src/react/index.ts:58-62`): the old track is still sent. PUSH-13 keeps
   the last track when a source completes, so this part can be correct. 05
   must say which behavior is intended.
@@ -663,7 +663,7 @@ to `undefined`. The core API cannot get "no value" in a different way.
 must accept "no value" (for example a stream of `Option`), or the plain layer
 must close and start the core handle again.
 
-The tests at `src/tests/plain/PartyTracks.test.ts:87-109` cover only
+The tests at `src/tests/plain/Realtime.test.ts:87-109` cover only
 `undefined` to a value, and a value to a different value.
 
 Related: BUG-29.
@@ -698,7 +698,7 @@ Fixed in `6424130`. Tests: `BUG-52 a failed setPreferredRid is logged`, `BUG-52 
 `src/react/index.ts:84-85` (`setSendEncodings`) and `:145-146`
 (`setPreferredRid`) end with `.catch(() => {})` and the comment "The error is
 in the log of the client." Nothing logs these errors: the plain methods
-(`src/client/PartyTracks.ts:277-280`, `:311-312`) only reject, and the Effect
+(`src/client/Realtime.ts:277-280`, `:311-312`) only reject, and the Effect
 methods return the error with no log. The hook can show `Published` or `Live`
 when the encodings or the layer were not applied.
 
@@ -711,7 +711,7 @@ Fixed in `6424130`. Tests: `BUG-53 usePulledTrack clears preferredRid`, `BUG-53 
 `src/react/index.ts:136-143` returns early when `preferredRid` is
 `undefined`. A change from `"h"` to `undefined` sends nothing, so the SFU
 stays on `"h"`. The value is also used after each re-pull
-(`src/effect/client/PartyTracks.ts:477`). `setPreferredRid("")` clears the
+(`src/effect/client/Realtime.ts:477`). `setPreferredRid("")` clears the
 preference (`src/tests/Pull.test.ts:250`), but the hook never sends it.
 
 ### Server
@@ -720,7 +720,7 @@ preference (`src/tests/Pull.test.ts:250`), but the hook never sends it.
 
 Fixed in `70c1dd3`. Tests: `BUG-54 a path with a dot segment is refused`, `BUG-54 a path with an encoded backslash is refused`, `BUG-54 a path with an encoded slash is refused`, `BUG-54 the paths of the client pass`.
 
-`src/server/routePartyTracksRequest.ts:275` reads the `sessionId` from the
+`src/server/routeRealtimeRequest.ts:275` reads the `sessionId` from the
 first segment after `/sessions/`. The token is compared with that value only
 (`:284-286`). The rest of the path is sent to the Realtime API with no check,
 with the app token as `Authorization` (`:233`).
@@ -743,8 +743,8 @@ Related: BUG-32.
 
 Fixed in `939378f`. Tests: `BUG-55 a device acquisition makes the span of 04`, `BUG-55 a pull makes the span of 04`, `BUG-55 a push makes the spans of 04`, `BUG-55 a Retrying push logs its error`, `BUG-55 Q-12 an auth redirect with no handler is logged`, `BUG-55 the logs of a push have sessionId and trackName`.
 
-- 04 lists the spans `partytracks.session`, `partytracks.push`,
-  `partytracks.pull`, `partytracks.negotiate`, and `partytracks.acquire`. The
+- 04 lists the spans `realtime.session`, `realtime.push`,
+  `realtime.pull`, `realtime.negotiate`, and `realtime.acquire`. The
   source does not create spans: there is no `withSpan`.
   `HttpClient.TracerPropagationEnabled` (`RealtimeApi.ts:184`) only sends
   trace headers.
@@ -753,10 +753,10 @@ Fixed in `939378f`. Tests: `BUG-55 a device acquisition makes the span of 04`, `
   (`sessionId`, `mid`) add annotations. No log has `trackName`. The warning
   "The session ended" (`Session.ts:279`) is outside the annotated scope.
 - Q-12 says that, with no `onAuthRedirect` handler, the plain API logs an
-  error. `src/client/PartyTracks.ts:205-207` calls `options.onAuthRedirect?.()`
+  error. `src/client/Realtime.ts:205-207` calls `options.onAuthRedirect?.()`
   and logs nothing.
 - The errors of `Retrying` push and pull states are not logged
-  (`PartyTracks.ts:365-374`, `:494-506`). `ApiAuthRedirect` maps to `Retry`
+  (`Realtime.ts:365-374`, `:494-506`). `ApiAuthRedirect` maps to `Retry`
   (`errorAction.ts:57`), so a redirect during a push or pull gives no log.
 
 ### Not confirmed
@@ -851,7 +851,7 @@ requests keep `negotiationTimeout`.
     (`src/tests/Negotiation.test.ts`, `2d73d86`).
   - The live test "BUG-22 a close refused one time" (`live/run.ts`,
     `81147ab`), in Chromium, Firefox, and WebKit.
-- `errorAction.ts:42` maps `partytracks_session_token_invalid` to
+- `errorAction.ts:42` maps `realtime_session_token_invalid` to
   `ReplaceSession`, and `src/tests/errorAction.test.ts:90-100` tests this.
   This is correct: the usual cause is an expired token, and a new session
   gets a new token. The Q-08 row "`401` from the proxy route" in 06 now says

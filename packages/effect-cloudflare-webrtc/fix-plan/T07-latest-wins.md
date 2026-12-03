@@ -7,9 +7,9 @@
 ## Files you own
 
 - `src/effect/client/Subscribable.ts`
-- `src/effect/client/PartyTracks.ts`, **only** these parts: the object that
+- `src/effect/client/Realtime.ts`, **only** these parts: the object that
   `push` returns (`state`, `metadata`), the object that `pull` returns
-  (`state`, `track`), and the `session` field of `PartyTracks.of(...)`. Do
+  (`state`, `track`), and the `session` field of `Realtime.of(...)`. Do
   not change `setSendEncodings`, `setPreferredRid`, or any other part. T08b
   changes the other parts of this file now.
 - `src/tests/Subscribable.test.ts` (new file)
@@ -40,7 +40,7 @@ transceiver objects in memory. After a reconnect, a slow consumer of
   still gets each value.
 - Export a helper from `Subscribable.ts` that gives this stream for a
   `SubscriptionRef` (for example `latestChanges(ref)`). `fromSubscriptionRef`
-  uses it. Later tasks use it for the internal streams of `PartyTracks.ts`.
+  uses it. Later tasks use it for the internal streams of `Realtime.ts`.
 - `pushed.metadata` and `pulled.track` are made from the latest-wins state
   stream. A slow consumer of `metadata` does not get the `Published`
   metadata of a session that was replaced, if a newer state is available.
@@ -69,7 +69,7 @@ session to a slow consumer"`: use the fake SFU, as in `Push.test.ts`.
 
 ## Not in this task
 
-- The internal uses of `SubscriptionRef.changes` in `PartyTracks.ts` and
+- The internal uses of `SubscriptionRef.changes` in `Realtime.ts` and
   `Session.ts` (`openSession`, `tracks`, `targets`). T10 changes them to
   the new helper.
 - Wiki 03 RISK-2: write the corrected text in your report.

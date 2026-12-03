@@ -5,7 +5,7 @@ types are in the source files. The differences from this page are in
 [06](./06-open-questions.md), "Changes in part 3". The usage and the
 migration table are also in the [README](../README.md) of the package.**
 
-Entry points: `partytracks/client`, `partytracks/react`, `partytracks/server`
+Entry points: `effect-cloudflare-webrtc/client`, `effect-cloudflare-webrtc/react`, `effect-cloudflare-webrtc/server`
 (Q-01).
 
 This API is for applications that do not use Effect. The caller does not
@@ -59,16 +59,16 @@ The alternatives that were rejected are in Q-03.
 ## 3. Client
 
 ```ts
-import { createPartyTracks } from "partytracks/client";
+import { createRealtime } from "effect-cloudflare-webrtc/client";
 
-const partyTracks = createPartyTracks({
-  prefix: "/partytracks",
+const realtime = createRealtime({
+  prefix: "/realtime",
   logLevel: "warn"
 });
 ```
 
 ```ts
-interface PartyTracksOptions {
+interface RealtimeOptions {
   prefix?: string;
   apiExtraParams?: string | URLSearchParams;
   headers?: HeadersInit | (() => HeadersInit);
@@ -92,7 +92,7 @@ interface PartyTracksOptions {
   onAuthRedirect?: () => void;
 }
 
-interface PartyTracks {
+interface Realtime {
   readonly session: Readable<SessionState>;
 
   push(
@@ -106,6 +106,11 @@ interface PartyTracks {
   ): PulledTrack;
 
   onTransceiver(listener: (event: TransceiverEvent) => void): () => void;
+  /** The samples of `stats` in the Effect API. `interval` is in milliseconds. */
+  onStats(
+    listener: (stats: ConnectionStats) => void,
+    options?: { interval?: number }
+  ): () => void;
   onApiEvent(listener: (entry: ApiHistoryEntry) => void): () => void;
   getApiHistory(): ApiHistoryEntry[];
 
@@ -155,17 +160,17 @@ Because `pull` accepts a `Readable`, the metadata of a remote party can be a
 one:
 
 ```ts
-import { writable } from "partytracks/client";
+import { writable } from "effect-cloudflare-webrtc/client";
 
 const remoteMic = writable<TrackMetadata | undefined>(undefined);
 websocket.onmessage = (e) => remoteMic.set(JSON.parse(e.data).metadata);
-const pulled = partyTracks.pull(remoteMic);
+const pulled = realtime.pull(remoteMic);
 ```
 
 ## 4. Media sources
 
 The functions keep their names: `getMic`, `getCamera`, `getScreenshare`,
-`createAudioSink`. They do not need a `PartyTracks` instance. They use one
+`createAudioSink`. They do not need a `Realtime` instance. They use one
 shared internal runtime that is made at the first call.
 
 ```ts
@@ -222,13 +227,13 @@ Today, the hardware is acquired only while `broadcastTrack$` or
 
 ```ts
 import {
-  createPartyTracks,
+  createRealtime,
   getMic,
   getCamera,
   createAudioSink
-} from "partytracks/client";
+} from "effect-cloudflare-webrtc/client";
 
-const partyTracks = createPartyTracks();
+const realtime = createRealtime();
 const mic = getMic();
 const camera = getCamera();
 
@@ -238,8 +243,8 @@ mic.isBroadcasting.subscribe((on) => {
 });
 mic.onError(console.error);
 
-const pushedMic = partyTracks.push(mic.broadcastTrack);
-const pushedCamera = partyTracks.push(camera.broadcastTrack);
+const pushedMic = realtime.push(mic.broadcastTrack);
+const pushedCamera = realtime.push(camera.broadcastTrack);
 
 pushedMic.metadata.subscribe((metadata) => {
   if (metadata) websocket.send(JSON.stringify({ type: "mic", metadata }));
@@ -250,7 +255,7 @@ pushedMic.state.subscribe((state) => {
 });
 
 // On a different machine
-const pulledCamera = partyTracks.pull(remoteCameraMetadata, {
+const pulledCamera = realtime.pull(remoteCameraMetadata, {
   preferredRid: "h"
 });
 pulledCamera.track.subscribe((track) => {
@@ -258,16 +263,16 @@ pulledCamera.track.subscribe((track) => {
 });
 
 const sink = createAudioSink({ audioElement });
-const detach = sink.attach(partyTracks.pull(remoteMicMetadata).track);
+const detach = sink.attach(realtime.pull(remoteMicMetadata).track);
 
 // Later
 await pushedCamera.close();
-await partyTracks.dispose();
+await realtime.dispose();
 ```
 
 ## 6. React
 
-`partytracks/react` replaces the three RxJS hooks (section 14 of 01).
+`effect-cloudflare-webrtc/react` replaces the three RxJS hooks (section 14 of 01).
 
 ```ts
 /** The current value of a Readable. */
@@ -275,14 +280,14 @@ function useReadable<T>(readable: Readable<T>): T;
 
 /** Pushes while the component is mounted. */
 function usePushedTrack(
-  partyTracks: PartyTracks,
+  realtime: Realtime,
   source: MediaStreamTrack | Readable<MediaStreamTrack | undefined> | undefined,
   options?: { sendEncodings?: RTCRtpEncodingParameters[] }
 ): { metadata: TrackMetadata | undefined; state: PushState };
 
 /** Pulls while the component is mounted. A new `metadata` value pulls again. */
 function usePulledTrack(
-  partyTracks: PartyTracks,
+  realtime: Realtime,
   metadata: TrackMetadata | undefined,
   options?: { preferredRid?: string }
 ): { track: MediaStreamTrack | undefined; state: PullState };
@@ -290,8 +295,8 @@ function usePulledTrack(
 
 ```tsx
 function RemoteVideo({ metadata }: { metadata: TrackMetadata }) {
-  const partyTracks = usePartyTracks();
-  const { track } = usePulledTrack(partyTracks, metadata, {
+  const realtime = useRealtime();
+  const { track } = usePulledTrack(realtime, metadata, {
     preferredRid: "h"
   });
   return <Video track={track} />;
@@ -309,7 +314,7 @@ Notes:
 
 ## 7. Server
 
-`partytracks/server` keeps `routePartyTracksRequest` as a plain function
+`effect-cloudflare-webrtc/server` keeps `routeRealtimeRequest` as a plain function
 (`Request` in, `Promise<Response>` out) with the corrections of BUG-31 to
 BUG-33 (Q-16).
 
@@ -322,27 +327,27 @@ Changes that the caller can see:
   (Q-16b).
 - `lockSessionToInitiator` defaults to `true` in all environments (Q-16c).
 - A path after the prefix with an encoded `/` or `\`, a literal `\`, or a
-  `.` or `..` segment gets `400` with `errorCode: "partytracks_invalid_path"`.
+  `.` or `..` segment gets `400` with `errorCode: "realtime_invalid_path"`.
   This applies with and without the lock (BUG-54).
 
 ## 8. Migration from the RxJS API
 
-| RxJS API                                                               | Plain API                                                           |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `new PartyTracks(config)`                                              | `createPartyTracks(config)`                                         |
-| `partyTracks.push(track$)` + `subscribe`                               | `partyTracks.push(source).metadata.subscribe(...)`                  |
-| `subscription.unsubscribe()`                                           | `handle.close()`                                                    |
-| `partyTracks.pull(metadata$, {simulcast})`                             | `partyTracks.pull(metadata, {preferredRid}).track`                  |
-| `preferredRid$`, `sendEncodings$`                                      | `handle.setPreferredRid()`, `handle.setSendEncodings()`             |
-| `session$`, `peerConnection$`, `peerConnectionState$`, `sessionError$` | `partyTracks.session`                                               |
-| `transceiver$`                                                         | `partyTracks.onTransceiver(...)`                                    |
-| `history`                                                              | `getApiHistory()`, `onApiEvent(...)`                                |
-| `mic.isBroadcasting$`                                                  | `mic.isBroadcasting`                                                |
-| `mic.error$`                                                           | `mic.onError(...)`                                                  |
-| `addTransform` / `removeTransform`                                     | `const remove = addTransform(...)`                                  |
-| `setLogLevel(level)`                                                   | `setLogLevel(level)` stays. Also `createPartyTracks({ logLevel })`. |
-| `useObservableAsValue(x$)`                                             | `useReadable(x)`                                                    |
-| `of(value)`, `useValueAsObservable(value)`                             | Give the value directly.                                            |
+| RxJS API                                                               | Plain API                                                        |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `new PartyTracks(config)`                                              | `createRealtime(config)`                                         |
+| `partyTracks.push(track$)` + `subscribe`                               | `realtime.push(source).metadata.subscribe(...)`                  |
+| `subscription.unsubscribe()`                                           | `handle.close()`                                                 |
+| `partyTracks.pull(metadata$, {simulcast})`                             | `realtime.pull(metadata, {preferredRid}).track`                  |
+| `preferredRid$`, `sendEncodings$`                                      | `handle.setPreferredRid()`, `handle.setSendEncodings()`          |
+| `session$`, `peerConnection$`, `peerConnectionState$`, `sessionError$` | `realtime.session`                                               |
+| `transceiver$`                                                         | `realtime.onTransceiver(...)`                                    |
+| `history`                                                              | `getApiHistory()`, `onApiEvent(...)`                             |
+| `mic.isBroadcasting$`                                                  | `mic.isBroadcasting`                                             |
+| `mic.error$`                                                           | `mic.onError(...)`                                               |
+| `addTransform` / `removeTransform`                                     | `const remove = addTransform(...)`                               |
+| `setLogLevel(level)`                                                   | `setLogLevel(level)` stays. Also `createRealtime({ logLevel })`. |
+| `useObservableAsValue(x$)`                                             | `useReadable(x)`                                                 |
+| `of(value)`, `useValueAsObservable(value)`                             | Give the value directly.                                         |
 
 Each `Readable` has `Symbol.observable`, so that `rxjs.from(readable)` works
 for applications that keep RxJS (Q-19).

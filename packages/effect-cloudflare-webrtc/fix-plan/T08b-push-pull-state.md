@@ -6,8 +6,8 @@
 
 ## Files you own
 
-- `src/effect/client/PartyTracks.ts`, **except** the objects that `push` and
-  `pull` return and the `PartyTracks.of(...)` call (T07 changes them now).
+- `src/effect/client/Realtime.ts`, **except** the objects that `push` and
+  `pull` return and the `Realtime.of(...)` call (T07 changes them now).
   You own: `openSession`, `waitForSentData`, `publishOnce`, `publishOn`,
   `waiting`, `publisher`, the source fiber, `pullOnce`, `pullOn`,
   `targets`, `puller`, the metadata fiber, `pushStream`, `pullStream`, and

@@ -6,7 +6,7 @@ each part names, and the differences from the first sketch are in
 [06](./06-open-questions.md), "Changes in phases 8 to 14".** The target is
 `effect@^4`.
 
-Entry point: `partytracks/effect/client`. `partytracks/effect/server` is
+Entry point: `effect-cloudflare-webrtc/effect/client`. `effect-cloudflare-webrtc/effect/server` is
 reserved (Q-01).
 
 ## 1. Design rules
@@ -34,7 +34,7 @@ These come from [07 Spike results](./07-spike-results.md).
 1. **Deep imports.** Each source file imports `effect/Effect`,
    `effect/Stream`, and so on. No file imports from the `effect` barrel
    (Q-23). The sketches on this page use the barrel only to be short.
-2. **Microtask scheduler.** `partytracks` runs the fibers that it starts
+2. **Microtask scheduler.** `effect-cloudflare-webrtc` runs the fibers that it starts
    with `Scheduler.MixedScheduler("sync")` (Q-22). It does not change the
    scheduler of the application.
 3. **Batching.** Push, pull, and close each use a `Request` and a
@@ -125,7 +125,7 @@ The action for each error (try again, stop, or replace the session) is in
 
 ```mermaid
 flowchart TD
-  App[Application] --> PT[PartyTracks]
+  App[Application] --> PT[Realtime]
   App --> Dev[Mic / Camera / Screenshare]
   PT --> Api[RealtimeApi]
   PT --> Rtc[PeerConnections]
@@ -139,7 +139,7 @@ flowchart TD
 
 | Service             | Responsibility                                                                                                                                                                      | Default layer                                         |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `PartyTracks`       | Session, push, pull.                                                                                                                                                                | `PartyTracks.layer(config)`                           |
+| `Realtime`          | Session, push, pull.                                                                                                                                                                | `Realtime.layer(config)`                              |
 | `RealtimeApi`       | Typed requests to the proxy route with `HttpClient` (Q-17). Decodes each response with `Schema`. Keeps the session token and sends it in a header (Q-16a). Records the API history. | `RealtimeApi.layer(config)`, needs `HttpClient`       |
 | `PeerConnections`   | Makes an `RTCPeerConnection` in a `Scope`.                                                                                                                                          | `PeerConnections.layerBrowser`                        |
 | `MediaDevices`      | `enumerateDevices`, device changes, `getUserMedia`, `getDisplayMedia`, permissions.                                                                                                 | `MediaDevices.layerBrowser`                           |
@@ -148,9 +148,8 @@ flowchart TD
 One layer gives all defaults, with the fetch `HttpClient`:
 
 ```ts
-const PartyTracksLive: Layer.Layer<
-  PartyTracks | MediaDevices | DevicePreferences
-> = PartyTracks.layerBrowser({ prefix: "/partytracks" });
+const RealtimeLive: Layer.Layer<Realtime | MediaDevices | DevicePreferences> =
+  Realtime.layerBrowser({ prefix: "/realtime" });
 ```
 
 ### Configuration
@@ -158,8 +157,8 @@ const PartyTracksLive: Layer.Layer<
 Source: `src/effect/client/Config.ts`.
 
 ```ts
-interface PartyTracksConfig {
-  /** Path or full URL of the proxy route. Default: "/partytracks". */
+interface RealtimeConfig {
+  /** Path or full URL of the proxy route. Default: "/realtime". */
   readonly prefix?: string;
   /** Added to the query string of each request. */
   readonly apiExtraParams?: string | URLSearchParams;
@@ -190,18 +189,18 @@ interface PartyTracksConfig {
 }
 ```
 
-`credentials` is an option of `PartyTracks.layerBrowser` only, because it is
+`credentials` is an option of `Realtime.layerBrowser` only, because it is
 an option of `fetch`. With a different `HttpClient`, the application sets it
 there.
 
 A relative `prefix` works only in a browser. In a different runtime, `prefix`
 must be a full URL.
 
-## 5. `PartyTracks`
+## 5. `Realtime`
 
 ```ts
-class PartyTracks extends Context.Service<
-  PartyTracks,
+class Realtime extends Context.Service<
+  Realtime,
   {
     /** The state of the session (section 1 of 01). */
     readonly session: Subscribable<SessionState>;
@@ -221,12 +220,23 @@ class PartyTracks extends Context.Service<
     /** Each transceiver that is added or resolved. Live events only, no replay (BUG-09). */
     readonly transceivers: Stream.Stream<TransceiverEvent>;
 
+    /**
+     * A sample of the statistics of the open session and of its pushed and
+     * pulled tracks, at each interval (default: 2 seconds). Each count and
+     * each rate is for the time since the previous sample. It gives nothing
+     * while no session is open, and starts again with each new session. It
+     * does not keep a session open.
+     */
+    readonly stats: (options?: {
+      readonly interval?: Duration.Input;
+    }) => Stream.Stream<ConnectionStats>;
+
     /** The last API requests and responses. */
     readonly history: Effect.Effect<ReadonlyArray<ApiHistoryEntry>>;
     /** Each API request and response when it occurs. */
     readonly apiEvents: Stream.Stream<ApiHistoryEntry>;
   }
->()("partytracks/PartyTracks") {}
+>()("effect-cloudflare-webrtc/Realtime") {}
 ```
 
 ### Session state
@@ -396,11 +406,7 @@ For code that wants the same shape as the RxJS API:
 declare const pushStream: <E, R>(
   source: Stream.Stream<MediaStreamTrack, E, R>,
   options?: PushOptions
-) => Stream.Stream<
-  TrackMetadata,
-  E | PushError | SessionFailed,
-  R | PartyTracks
->;
+) => Stream.Stream<TrackMetadata, E | PushError | SessionFailed, R | Realtime>;
 
 declare const pullStream: <E, R>(
   metadata: TrackMetadata | Stream.Stream<TrackMetadata, E, R>,
@@ -408,7 +414,7 @@ declare const pullStream: <E, R>(
 ) => Stream.Stream<
   MediaStreamTrack,
   E | PullError | SessionFailed,
-  R | PartyTracks
+  R | Realtime
 >;
 ```
 
@@ -420,10 +426,10 @@ service.
 
 ```ts
 const program = Effect.gen(function* () {
-  const partyTracks = yield* PartyTracks;
+  const realtime = yield* Realtime;
   const mic = yield* Mic.make();
 
-  const pushed = yield* partyTracks.push(mic.broadcastTrack);
+  const pushed = yield* realtime.push(mic.broadcastTrack);
 
   // Send the metadata to the other parties each time it changes.
   yield* pushed.metadata.pipe(
@@ -432,13 +438,13 @@ const program = Effect.gen(function* () {
   );
 
   // Pull the track of a different party.
-  const pulled = yield* partyTracks.pull(remoteMicMetadata);
+  const pulled = yield* realtime.pull(remoteMicMetadata);
   const sink = yield* AudioSink.make({ audioElement });
   yield* sink.attach(pulled.track);
 
   yield* mic.startBroadcasting;
   yield* Effect.never;
-}).pipe(Effect.scoped, Effect.provide(PartyTracks.layerBrowser()));
+}).pipe(Effect.scoped, Effect.provide(Realtime.layerBrowser()));
 ```
 
 ## 6. Media sources
@@ -640,8 +646,8 @@ declare const AudioSink: {
 - All logs use `Effect.log*` with annotations (`sessionId`, `trackName`,
   `mid`). The application controls the level and the output with the standard
   Effect logger layers. There is no global `setLogLevel` in this API (Q-15).
-- Spans: `partytracks.session`, `partytracks.push`, `partytracks.pull`,
-  `partytracks.negotiate`, `partytracks.acquire`.
+- Spans: `realtime.session`, `realtime.push`, `realtime.pull`,
+  `realtime.negotiate`, `realtime.acquire`.
 
 ## 8. Tests
 

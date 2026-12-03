@@ -13,7 +13,7 @@
 - `src/tests/Negotiation.test.ts`
 - `src/tests/errorAction.test.ts`
 
-Do not change `src/effect/client/PartyTracks.ts` or
+Do not change `src/effect/client/Realtime.ts` or
 `src/effect/client/internal/Session.ts`. Other tasks change them now.
 
 ## Read first
@@ -32,7 +32,7 @@ Do not change `src/effect/client/PartyTracks.ts` or
 Today the push and pull resolvers fail only the request entry with a
 `TrackError` when the per-track result has an error code. When
 `errorAction(trackError)` is `"ReplaceSession"` (for example per-track
-`session_error` or `invalid_session_description`), `PartyTracks` sets
+`session_error` or `invalid_session_description`), `Realtime` sets
 `WaitingForSession`, but the session stays `Open`, so the track waits
 forever.
 
@@ -142,5 +142,5 @@ If this test shows a defect (for example the second offer does not have the
 
 - The SFU behavior of BUG-56 (several last tracks in one batch). T13 tests
   it on a real SFU. Do not change the parking logic.
-- `partytracks_session_token_invalid`: keep `ReplaceSession`. The manager
+- `realtime_session_token_invalid`: keep `ReplaceSession`. The manager
   changes the Q-08 table.

@@ -294,7 +294,7 @@ export const makeSessionManager = (
       }),
       // The peer connection closes here, before the next attempt.
       Effect.scoped,
-      Effect.withSpan("partytracks.session")
+      Effect.withSpan("realtime.session")
     );
 
     const attempt = Effect.gen(function* () {

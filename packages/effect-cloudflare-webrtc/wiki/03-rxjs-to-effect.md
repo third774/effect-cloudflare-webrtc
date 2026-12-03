@@ -142,7 +142,7 @@ Result of spike S-3: 57.5 kB gzip against 16.4 kB (Q-23).
 
 ### RISK-6 One copy of `effect`
 
-Services are found by identity. If the application and `partytracks` load two
+Services are found by identity. If the application and `effect-cloudflare-webrtc` load two
 copies of `effect`, the Effect API does not work. `effect` must be a
 `peerDependency` (decided, Q-06).
 
@@ -160,14 +160,14 @@ The target is `effect@^4` (Q-06). The module paths are those of
 
 Found in spike S-1. The default scheduler of Effect uses `setTimeout(f, 0)`
 in a browser. Browsers slow down timers in a page that is hidden. A fiber of
-`partytracks` in a background tab could wake up late. This was not measured.
-Decided: `partytracks` uses a microtask scheduler (Q-22).
+`effect-cloudflare-webrtc` in a background tab could wake up late. This was not measured.
+Decided: `effect-cloudflare-webrtc` uses a microtask scheduler (Q-22).
 
 ### RISK-9 Import style
 
 Found in spike S-3. With esbuild, an import from the `effect` barrel makes
 the bundle about three times larger than a deep import
-(`effect/Effect`). Each source file of `partytracks` must use deep imports.
+(`effect/Effect`). Each source file of `effect-cloudflare-webrtc` must use deep imports.
 
 ## 5. Spikes
 

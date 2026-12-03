@@ -7,15 +7,16 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import { PartyTracks as Core } from "../effect/client/PartyTracks";
+import { Realtime as Core } from "../effect/client/Realtime";
 import { forward, runtimeServices, settle, streamOf } from "./internal";
 import { isReadable, Store } from "./Readable";
 
-import type { PartyTracksConfig } from "../effect/client/Config";
+import type { RealtimeConfig } from "../effect/client/Config";
 import type { LogEntry, LogLevel } from "./logging";
 import type { Readable } from "./Readable";
 import type {
   ApiHistoryEntry,
+  ConnectionStats,
   PullState,
   PushState,
   SessionState,
@@ -23,8 +24,8 @@ import type {
   TransceiverEvent
 } from "./types";
 
-export interface PartyTracksOptions {
-  /** Path or full URL of the proxy route. Default: "/partytracks". */
+export interface RealtimeOptions {
+  /** Path or full URL of the proxy route. Default: "/realtime". */
   prefix?: string;
   /** Added to the query string of each request. */
   apiExtraParams?: string | URLSearchParams;
@@ -89,7 +90,7 @@ export interface PulledTrack {
   [Symbol.asyncDispose](): Promise<void>;
 }
 
-export interface PartyTracks {
+export interface Realtime {
   readonly session: Readable<SessionState>;
   /**
    * Publishes a track until `close()`. With a `Readable`, each new track
@@ -109,6 +110,17 @@ export interface PartyTracks {
   ): PulledTrack;
   /** Each transceiver that is added (push) or resolved (pull). */
   onTransceiver(listener: (event: TransceiverEvent) => void): () => void;
+  /**
+   * The statistics of the open session and of its tracks, at each interval.
+   * Nothing comes while no session is open. It does not keep a session open.
+   */
+  onStats(
+    listener: (stats: ConnectionStats) => void,
+    options?: {
+      /** Milliseconds between two samples. Default: 2000. */
+      interval?: number;
+    }
+  ): () => void;
   /** Each API request and response when it occurs. */
   onApiEvent(listener: (entry: ApiHistoryEntry) => void): () => void;
   /** The last API requests and responses. */
@@ -118,7 +130,7 @@ export interface PartyTracks {
   [Symbol.asyncDispose](): Promise<void>;
 }
 
-function retrySchedule(retry: NonNullable<PartyTracksOptions["retry"]>) {
+function retrySchedule(retry: NonNullable<RealtimeOptions["retry"]>) {
   const maxDelay = Duration.millis(retry.maxDelay ?? 10_000);
   const delays = Schedule.exponential(
     Duration.millis(retry.initialDelay ?? 250),
@@ -133,7 +145,7 @@ function retrySchedule(retry: NonNullable<PartyTracksOptions["retry"]>) {
     : Schedule.max([delays, Schedule.recurs(retry.maxAttempts)]);
 }
 
-const toConfig = (options: PartyTracksOptions): PartyTracksConfig => {
+const toConfig = (options: RealtimeOptions): RealtimeConfig => {
   const schedule =
     options.retry === undefined ? undefined : retrySchedule(options.retry);
   return {
@@ -149,10 +161,8 @@ const toConfig = (options: PartyTracksOptions): PartyTracksConfig => {
 };
 
 /** Pushes local tracks to the Realtime SFU and pulls remote tracks from it. */
-export function createPartyTracks(
-  options: PartyTracksOptions = {}
-): PartyTracks {
-  return createPartyTracksFromLayer(
+export function createRealtime(options: RealtimeOptions = {}): Realtime {
+  return createRealtimeFromLayer(
     options,
     Core.layerBrowser({
       ...toConfig(options),
@@ -164,11 +174,11 @@ export function createPartyTracks(
 /** The configuration of the core for these options. Tests use it. */
 export const coreConfig = toConfig;
 
-/** `createPartyTracks` on a different layer of the core. Tests use it. */
-export function createPartyTracksFromLayer(
-  options: PartyTracksOptions,
+/** `createRealtime` on a different layer of the core. Tests use it. */
+export function createRealtimeFromLayer(
+  options: RealtimeOptions,
   layer: Layer.Layer<Core>
-): PartyTracks {
+): Realtime {
   const runtime = ManagedRuntime.make(
     Layer.provideMerge(layer, runtimeServices(options))
   );
@@ -259,7 +269,7 @@ export function createPartyTracksFromLayer(
     return { handle: started.then(({ handle }) => handle), close };
   };
 
-  const partyTracks: PartyTracks = {
+  const realtime: Realtime = {
     session,
 
     push: (source, pushOptions = {}) => {
@@ -352,6 +362,18 @@ export function createPartyTracksFromLayer(
 
     onTransceiver: (listener) =>
       whenReady((service) => forward(runtime, service.transceivers, listener)),
+    onStats: (listener, statsOptions = {}) =>
+      whenReady((service) =>
+        forward(
+          runtime,
+          service.stats(
+            statsOptions.interval === undefined
+              ? {}
+              : { interval: Duration.millis(statsOptions.interval) }
+          ),
+          listener
+        )
+      ),
     onApiEvent: (listener) =>
       whenReady((service) => forward(runtime, service.apiEvents, listener)),
     getApiHistory: () => [...history],
@@ -360,7 +382,7 @@ export function createPartyTracksFromLayer(
       await Promise.all([...open].map((close) => close()));
       await runtime.dispose();
     },
-    [Symbol.asyncDispose]: () => partyTracks.dispose()
+    [Symbol.asyncDispose]: () => realtime.dispose()
   };
-  return partyTracks;
+  return realtime;
 }

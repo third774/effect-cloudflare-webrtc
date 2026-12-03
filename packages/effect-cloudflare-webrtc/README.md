@@ -6,7 +6,7 @@ The next version of
 published. When it is approved, it replaces `partytracks`, and the import
 paths below lose the `-effect` part.
 
-`partytracks` pushes and pulls media tracks with the
+`effect-cloudflare-webrtc` pushes and pulls media tracks with the
 [Cloudflare Realtime SFU](https://developers.cloudflare.com/realtime/sfu/).
 It does the WebRTC negotiation, the reconnects, the device selection, and
 the mute behavior.
@@ -29,12 +29,12 @@ to a route of your server, and the route adds the token.
 
 ```ts
 import { Hono } from "hono";
-import { routePartyTracksRequest } from "effect-cloudflare-webrtc/server";
+import { routeRealtimeRequest } from "effect-cloudflare-webrtc/server";
 
 const app = new Hono();
 
-app.all("/partytracks/*", (c) =>
-  routePartyTracksRequest({
+app.all("/realtime/*", (c) =>
+  routeRealtimeRequest({
     appId: c.env.REALTIME_SFU_APP_ID,
     token: c.env.REALTIME_SFU_APP_TOKEN,
     request: c.req.raw
@@ -45,26 +45,26 @@ app.all("/partytracks/*", (c) =>
 - Only the browser that made a session can change it
   (`lockSessionToInitiator`, on by default). The response of `sessions/new`
   has a `sessionToken`, and the client sends it in the
-  `X-PartyTracks-Session-Token` header. There is no cookie.
+  `X-Realtime-Session-Token` header. There is no cookie.
 - Only `Content-Type` and `Accept` go to the Realtime API. Add more with
   `forwardHeaders`.
 - With `turnServerAppId` and `turnServerAppToken`, the client gets TURN
   servers.
 - With a `prefix` on a different origin, your CORS configuration must permit
-  the `X-PartyTracks-Session-Token` and `Content-Type` headers.
+  the `X-Realtime-Session-Token` and `Content-Type` headers.
 
 ## Client
 
 ```ts
 import {
   createAudioSink,
-  createPartyTracks,
+  createRealtime,
   getCamera,
   getMic,
   writable
 } from "effect-cloudflare-webrtc/client";
 
-const partyTracks = createPartyTracks(); // prefix: "/partytracks"
+const realtime = createRealtime(); // prefix: "/realtime"
 const mic = getMic();
 const camera = getCamera();
 
@@ -76,8 +76,8 @@ mic.isBroadcasting.subscribe((isBroadcasting) => {
 mic.onError((error) => console.error(error));
 
 // Push. The track is published until `close()`.
-const pushedMic = partyTracks.push(mic.broadcastTrack);
-const pushedCamera = partyTracks.push(camera.broadcastTrack);
+const pushedMic = realtime.push(mic.broadcastTrack);
+const pushedCamera = realtime.push(camera.broadcastTrack);
 
 // Send the metadata to the other users, for example with a WebSocket.
 pushedMic.metadata.subscribe((metadata) => {
@@ -89,18 +89,18 @@ const remoteCamera = writable<TrackMetadata | undefined>(undefined);
 websocket.onmessage = (event) =>
   remoteCamera.set(JSON.parse(event.data).metadata);
 
-const pulledCamera = partyTracks.pull(remoteCamera, { preferredRid: "h" });
+const pulledCamera = realtime.pull(remoteCamera, { preferredRid: "h" });
 pulledCamera.track.subscribe((track) => {
   video.srcObject = track ? new MediaStream([track]) : null;
 });
 
 // Audio of all remote users in one element
 const sink = createAudioSink({ audioElement });
-const detach = sink.attach(partyTracks.pull(remoteMic).track);
+const detach = sink.attach(realtime.pull(remoteMic).track);
 
 // Later
 await pushedCamera.close();
-await partyTracks.dispose();
+await realtime.dispose();
 ```
 
 ### `Readable`
@@ -119,7 +119,7 @@ It works with `useSyncExternalStore`, it is a Svelte store, and
 
 ### States
 
-`partyTracks.session`, `pushed.state`, and `pulled.state` are tagged unions.
+`realtime.session`, `pushed.state`, and `pulled.state` are tagged unions.
 Use them to show the user what occurs:
 
 ```ts
@@ -161,6 +161,30 @@ again.
 - `broadcastTrack` and `localMonitorTrack` are active only while they have a
   subscriber. A push is a subscriber.
 
+### Connection statistics
+
+`onStats` gives a sample of the statistics of the open session every
+2 seconds. Each count and each rate is for the time since the previous
+sample. Nothing comes while no session is open, and `onStats` does not keep a
+session open.
+
+```ts
+const stop = realtime.onStats((stats) => {
+  // The round trip to the SFU, from the selected ICE candidate pair.
+  console.log(stats.transport?.roundTripTimeMillis);
+  // The packets of a pushed track that did not arrive at the SFU, from the
+  // receiver reports of the SFU. One entry for each simulcast layer.
+  for (const track of stats.sent) console.log(track.trackName, track.streams);
+  // The packets of a pulled track that did not arrive from the SFU.
+  for (const track of stats.received)
+    console.log(track.metadata.sessionId, track.packetsLost);
+});
+```
+
+A value that the browser does not give is `null`. For example, Firefox does
+not give `availableOutgoingBitrate` and `qualityLimitationReason`, and no
+browser gives `availableIncomingBitrate` for a connection to the SFU.
+
 ## React
 
 ```tsx
@@ -171,7 +195,7 @@ import {
 } from "effect-cloudflare-webrtc/react";
 
 function RemoteVideo({ metadata }: { metadata: TrackMetadata | undefined }) {
-  const { track, state } = usePulledTrack(partyTracks, metadata, {
+  const { track, state } = usePulledTrack(realtime, metadata, {
     preferredRid: "h"
   });
   return <Video track={track} />;
@@ -194,22 +218,25 @@ Make the client and the devices outside the components, or in a context.
 ```ts
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { Mic, PartyTracks } from "effect-cloudflare-webrtc/effect/client";
+import { Mic, Realtime } from "effect-cloudflare-webrtc/effect/client";
 
 const program = Effect.gen(function* () {
-  const partyTracks = yield* PartyTracks;
+  const realtime = yield* Realtime;
   const mic = yield* Mic.make();
   // The track is published while the scope is open.
-  const pushed = yield* partyTracks.push(mic.broadcastTrack);
+  const pushed = yield* realtime.push(mic.broadcastTrack);
   yield* pushed.metadata.pipe(Stream.runForEach(sendToOtherUsers));
 });
 
 program.pipe(
   Effect.scoped,
-  Effect.provide(PartyTracks.layerBrowser({ prefix: "/partytracks" })),
+  Effect.provide(Realtime.layerBrowser({ prefix: "/realtime" })),
   Effect.runFork
 );
 ```
+
+`realtime.stats()` is a `Stream` of the same samples as `onStats`. Its
+option `interval` is a `Duration.Input`.
 
 The services `RealtimeApi`, `PeerConnections`, `MediaDevices`, and
 `DevicePreferences` can be replaced, for example in tests. See
@@ -219,20 +246,20 @@ The services `RealtimeApi`, `PeerConnections`, `MediaDevices`, and
 
 | RxJS API                                                               | Plain API                                               |
 | ---------------------------------------------------------------------- | ------------------------------------------------------- |
-| `new PartyTracks(config)`                                              | `createPartyTracks(config)`                             |
-| `partyTracks.push(track$)` + `subscribe`                               | `partyTracks.push(source).metadata.subscribe(...)`      |
+| `new PartyTracks(config)`                                              | `createRealtime(config)`                                |
+| `partyTracks.push(track$)` + `subscribe`                               | `realtime.push(source).metadata.subscribe(...)`         |
 | `subscription.unsubscribe()`                                           | `await handle.close()`                                  |
-| `partyTracks.pull(metadata$, { simulcast })`                           | `partyTracks.pull(metadata, { preferredRid }).track`    |
+| `partyTracks.pull(metadata$, { simulcast })`                           | `realtime.pull(metadata, { preferredRid }).track`       |
 | `preferredRid$`, `sendEncodings$`                                      | `handle.setPreferredRid()`, `handle.setSendEncodings()` |
-| `session$`, `peerConnection$`, `peerConnectionState$`, `sessionError$` | `partyTracks.session`                                   |
-| `transceiver$`                                                         | `partyTracks.onTransceiver(...)`                        |
+| `session$`, `peerConnection$`, `peerConnectionState$`, `sessionError$` | `realtime.session`                                      |
+| `transceiver$`                                                         | `realtime.onTransceiver(...)`                           |
 | `history`                                                              | `getApiHistory()`, `onApiEvent(...)`                    |
 | `mic.isBroadcasting$`, `mic.devices$`, ...                             | `mic.isBroadcasting`, `mic.devices`, ... (`Readable`)   |
 | `mic.error$`                                                           | `mic.onError(...)`                                      |
 | `onDeviceFailure` option                                               | `mic.onDeviceFailure(...)`                              |
 | `addTransform` / `removeTransform`                                     | `const remove = addTransform(...)`                      |
 | `audioSink.cleanup()`                                                  | `await audioSink.dispose()`                             |
-| `setLogLevel(level)`                                                   | The same. Also `createPartyTracks({ logLevel })`.       |
+| `setLogLevel(level)`                                                   | The same. Also `createRealtime({ logLevel })`.          |
 | `useObservableAsValue(x$)`                                             | `useReadable(x)`                                        |
 | `of(value)`, `useValueAsObservable(value)`                             | Give the value directly.                                |
 | `devices$`, `resilientTrack$`, `makeBroadcastTrack`                    | Only in the Effect API. Use `getMic()` / `getCamera()`. |

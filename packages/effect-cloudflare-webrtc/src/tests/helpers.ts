@@ -2,23 +2,23 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
-import { PartyTracks } from "../effect/client/PartyTracks";
+import { Realtime } from "../effect/client/Realtime";
 import { RealtimeApi } from "../effect/client/RealtimeApi";
 import { fakePrefix, FakeSfu } from "./fakes/FakeSfu";
 import { makeFakePeerConnections } from "./fakes/FakeWebRtc";
 
-import type { PartyTracksConfig } from "../effect/client/Config";
+import type { RealtimeConfig } from "../effect/client/Config";
 import type { FakePeerConnectionsControl } from "./fakes/FakeWebRtc";
 
 export interface TestEnvironment {
   readonly sfu: FakeSfu;
   readonly peerConnections: FakePeerConnectionsControl;
-  readonly layer: Layer.Layer<PartyTracks | RealtimeApi>;
+  readonly layer: Layer.Layer<Realtime | RealtimeApi>;
 }
 
-/** `PartyTracks` on the fake SFU and the fake peer connections. */
+/** `Realtime` on the fake SFU and the fake peer connections. */
 export function makeTestEnvironment(
-  config: PartyTracksConfig = {}
+  config: RealtimeConfig = {}
 ): TestEnvironment {
   const sfu = new FakeSfu();
   const fake = makeFakePeerConnections();
@@ -28,7 +28,7 @@ export function makeTestEnvironment(
     sfu,
     peerConnections: fake.control,
     layer: Layer.merge(
-      PartyTracks.layer(options).pipe(
+      Realtime.layer(options).pipe(
         Layer.provide(fake.layer),
         Layer.provide(api)
       ),

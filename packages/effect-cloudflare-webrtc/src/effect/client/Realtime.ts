@@ -11,6 +11,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
+import { sampleSession } from "./ConnectionStats";
 import { resolveConfig } from "./Config";
 import { DevicePreferences } from "./DevicePreferences";
 import { SenderError, SessionFailed } from "./Errors";
@@ -24,7 +25,12 @@ import { makeSessionManager } from "./internal/Session";
 import { withMicrotaskScheduler } from "./internal/scheduler";
 
 import type * as Scope from "effect/Scope";
-import type { PartyTracksConfig } from "./Config";
+import type { RealtimeConfig } from "./Config";
+import type {
+  ConnectionStats,
+  StatsOptions,
+  StatsTarget
+} from "./ConnectionStats";
 import type {
   ApiError,
   PullError,
@@ -173,8 +179,8 @@ export interface PulledTrack<E = never> {
 }
 
 /** Pushes local tracks to the Realtime SFU and pulls remote tracks from it. */
-export class PartyTracks extends Context.Service<
-  PartyTracks,
+export class Realtime extends Context.Service<
+  Realtime,
   {
     readonly session: Subscribable<SessionState>;
     /** Publishes a track while the scope is open. */
@@ -189,30 +195,37 @@ export class PartyTracks extends Context.Service<
     ) => Effect.Effect<PulledTrack<E>, never, R | Scope.Scope>;
     /** Each transceiver that is added (push) or resolved (pull). No replay. */
     readonly transceivers: Stream.Stream<TransceiverEvent>;
+    /**
+     * The statistics of the open session and of its pushed and pulled
+     * tracks, at each interval. It gives nothing while no session is open,
+     * and starts again with each new session. It does not keep a session
+     * open. Each run reads the statistics on its own.
+     */
+    readonly stats: (options?: StatsOptions) => Stream.Stream<ConnectionStats>;
     /** The last API requests and responses. */
     readonly history: Effect.Effect<ReadonlyArray<ApiHistoryEntry>>;
     /** Each API request and response when it occurs. */
     readonly apiEvents: Stream.Stream<ApiHistoryEntry>;
   }
->()("partytracks/PartyTracks") {
+>()("effect-cloudflare-webrtc/Realtime") {
   /** Needs `RealtimeApi` and `PeerConnections`. */
   static layer = (
-    config?: PartyTracksConfig
-  ): Layer.Layer<PartyTracks, never, RealtimeApi | PeerConnections> =>
-    Layer.effect(PartyTracks, make(config));
+    config?: RealtimeConfig
+  ): Layer.Layer<Realtime, never, RealtimeApi | PeerConnections> =>
+    Layer.effect(Realtime, make(config));
 
   /**
    * All defaults for a browser: `fetch`, `RTCPeerConnection`, the devices
    * of the browser, and device preferences in `localStorage`.
    */
   static layerBrowser = (
-    config?: PartyTracksConfig & {
+    config?: RealtimeConfig & {
       /** Use "include" for a cross-origin prefix. Default: "same-origin". */
       readonly credentials?: RequestCredentials;
     }
-  ): Layer.Layer<PartyTracks | MediaDevices | DevicePreferences> =>
+  ): Layer.Layer<Realtime | MediaDevices | DevicePreferences> =>
     Layer.mergeAll(
-      PartyTracks.layer(config).pipe(
+      Realtime.layer(config).pipe(
         Layer.provide(PeerConnections.layerBrowser),
         Layer.provide(RealtimeApi.layer(config)),
         Layer.provide(FetchHttpClient.layer),
@@ -272,7 +285,7 @@ function hasSentData(report: RTCStatsReport): boolean {
   return sent;
 }
 
-const make = (config?: PartyTracksConfig) =>
+const make = (config?: RealtimeConfig) =>
   Effect.gen(function* () {
     const resolved = resolveConfig(config);
     const api = yield* RealtimeApi;
@@ -318,6 +331,49 @@ const make = (config?: PartyTracksConfig) =>
         else next.set(key, { rid: existing.rid, pulls: existing.pulls - 1 });
         return next;
       });
+
+    /** A published or live transceiver, and the session that it belongs to. */
+    type StatsRegistration = {
+      readonly peerConnection: RTCPeerConnection;
+      readonly target: StatsTarget;
+    };
+
+    const statsTargets = yield* Ref.make<ReadonlySet<StatsRegistration>>(
+      new Set()
+    );
+
+    /** Adds the target to the statistics while the scope is open. */
+    const registerStats = (
+      peerConnection: RTCPeerConnection,
+      target: StatsTarget
+    ) => {
+      const registration: StatsRegistration = { peerConnection, target };
+      return Effect.acquireRelease(
+        Ref.update(statsTargets, (set) => new Set(set).add(registration)),
+        () =>
+          Ref.update(statsTargets, (set) => {
+            const next = new Set(set);
+            next.delete(registration);
+            return next;
+          })
+      );
+    };
+
+    /** The targets of a session. Two pulls of a track share a transceiver. */
+    const targetsOf = (peerConnection: RTCPeerConnection) =>
+      Ref.get(statsTargets).pipe(
+        Effect.map((set) => {
+          const byTransceiver = new Map<RTCRtpTransceiver, StatsTarget>();
+          for (const registration of set) {
+            if (registration.peerConnection !== peerConnection) continue;
+            byTransceiver.set(
+              registration.target.transceiver,
+              registration.target
+            );
+          }
+          return [...byTransceiver.values()];
+        })
+      );
 
     const readRid = (key: string) =>
       Ref.get(sharedRids).pipe(Effect.map((map) => map.get(key)?.rid));
@@ -455,6 +511,11 @@ const make = (config?: PartyTracksConfig) =>
                 )
             });
             yield* Effect.annotateCurrentSpan({ mid });
+            yield* registerStats(session.peerConnection, {
+              direction: "send",
+              transceiver,
+              trackName
+            });
             yield* encodingsLock.withPermit(
               Effect.gen(function* () {
                 yield* Effect.acquireRelease(
@@ -500,7 +561,7 @@ const make = (config?: PartyTracksConfig) =>
               trackName
             }),
             Effect.scoped,
-            Effect.withSpan("partytracks.push")
+            Effect.withSpan("realtime.push")
           );
 
         const publishOn = (session: ActiveSession): Effect.Effect<boolean> =>
@@ -680,6 +741,11 @@ const make = (config?: PartyTracksConfig) =>
               preferredRid: sentRid
             });
             yield* Effect.annotateCurrentSpan({ mid });
+            yield* registerStats(session.peerConnection, {
+              direction: "receive",
+              transceiver,
+              metadata: target
+            });
             yield* ridLock.withPermit(
               Effect.gen(function* () {
                 yield* Effect.acquireRelease(
@@ -727,7 +793,7 @@ const make = (config?: PartyTracksConfig) =>
               trackName: target.trackName
             }),
             Effect.scoped,
-            Effect.withSpan("partytracks.pull")
+            Effect.withSpan("realtime.pull")
           );
 
         const pullOn = (
@@ -856,11 +922,26 @@ const make = (config?: PartyTracksConfig) =>
         };
       });
 
-    return PartyTracks.of({
+    return Realtime.of({
       session: map(fromSubscriptionRef(manager.state), publicSessionState),
       push,
       pull,
       transceivers: Stream.fromPubSub(manager.transceivers),
+      stats: (options) =>
+        openSession.pipe(
+          Stream.switchMap((slot) =>
+            slot._tag === "Open"
+              ? sampleSession(
+                  {
+                    sessionId: slot.session.auth.sessionId,
+                    peerConnection: slot.session.peerConnection
+                  },
+                  targetsOf(slot.session.peerConnection),
+                  options
+                )
+              : Stream.empty
+          )
+        ),
       history: api.history,
       apiEvents: api.events
     });
@@ -876,15 +957,11 @@ const make = (config?: PartyTracksConfig) =>
 export const pushStream = <E = never, R = never>(
   source: Stream.Stream<MediaStreamTrack, E, R>,
   options?: PushOptions
-): Stream.Stream<
-  TrackMetadata,
-  E | PushError | SessionFailed,
-  R | PartyTracks
-> =>
+): Stream.Stream<TrackMetadata, E | PushError | SessionFailed, R | Realtime> =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const partyTracks = yield* PartyTracks;
-      const pushed = yield* partyTracks.push(source, options);
+      const realtime = yield* Realtime;
+      const pushed = yield* realtime.push(source, options);
       return pushed.state.changes.pipe(
         Stream.flatMap(
           (
@@ -913,12 +990,12 @@ export const pullStream = <E = never, R = never>(
 ): Stream.Stream<
   MediaStreamTrack,
   E | PullError | SessionFailed,
-  R | PartyTracks
+  R | Realtime
 > =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const partyTracks = yield* PartyTracks;
-      const pulled = yield* partyTracks.pull(metadata, options);
+      const realtime = yield* Realtime;
+      const pulled = yield* realtime.pull(metadata, options);
       return pulled.state.changes.pipe(
         Stream.flatMap(
           (

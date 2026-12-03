@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 
 // A room is addressed by a short, URL-safe name. Each name is one Durable
 // Object, so the name is also the room's identity.
@@ -40,11 +40,18 @@ export const noPublishedTracks: PublishedTracks = {
   screenAudio: null
 }
 
+// How well the tab's media gets to the SFU and back, as the tab measures it.
+export const NetworkQuality = Schema.Literals(["Good", "Poor"])
+export type NetworkQuality = typeof NetworkQuality.Type
+
+// A member that the room stored before `network` existed, and a tab of an
+// older version, has no `network`. It decodes as "Good".
 export const MediaStatus = Schema.Struct({
   audioEnabled: Schema.Boolean,
   videoEnabled: Schema.Boolean,
   screensharing: Schema.Boolean,
-  handRaised: Schema.Boolean
+  handRaised: Schema.Boolean,
+  network: NetworkQuality.pipe(Schema.withDecodingDefaultTypeKey(Effect.succeed("Good")))
 })
 export type MediaStatus = typeof MediaStatus.Type
 
@@ -52,7 +59,8 @@ export const initialMediaStatus: MediaStatus = {
   audioEnabled: false,
   videoEnabled: false,
   screensharing: false,
-  handRaised: false
+  handRaised: false,
+  network: "Good"
 }
 
 // A participant stays in the room while its socket is gone for a short time,

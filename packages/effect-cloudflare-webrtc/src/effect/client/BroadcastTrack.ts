@@ -330,7 +330,7 @@ export const makeBroadcastTrack = <E, R>(
   });
 
 /**
- * A track for `PartyTracks.push` that changes between a content track and a
+ * A track for `Realtime.push` that changes between a content track and a
  * fallback track. The change uses `replaceTrack`, so there is no new
  * negotiation and other parties do not pull again.
  */

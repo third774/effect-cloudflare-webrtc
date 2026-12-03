@@ -107,7 +107,7 @@ The start and end times are required, in RFC 3339 format, for example `2026-12-0
 Know these limits:
 
 - Jaeger keeps traces in memory. A restart of Jaeger deletes them.
-- A span shows only after it ends. For example, `partytracks.negotiate` spans show under `partytracks.session` only after the session ends.
+- A span shows only after it ends. For example, `realtime.negotiate` spans show under `realtime.session` only after the session ends.
 - The cluster's handler spans (`CloudflareCluster.handler`, `CloudflareCluster.persist`) start new traces, because `@effect/platform-cloudflare` does not use the trace context of the entity message. To find the handler span for a `Room.client.*` span, match these values:
   - The time.
   - The `rpc` attribute of the handler span to the `rpc.method` attribute of the client span.

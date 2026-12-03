@@ -70,7 +70,7 @@ Chromium, `navigator.userActivation.isActive` is the evidence.
 - `HTMLMediaElement.play()` was not tested.
 
 **New risk, RISK-8.** Browsers slow down timers in a page that is hidden.
-Because the default scheduler uses `setTimeout`, a `partytracks` fiber in a
+Because the default scheduler uses `setTimeout`, a `effect-cloudflare-webrtc` fiber in a
 background tab could wake up late. This is from the Effect source code and
 from general browser behavior. It was not measured. A page that plays audio
 or has a WebRTC connection can be exempt, and that also was not measured.
@@ -166,7 +166,7 @@ Rolldown removes the unused code with the two styles.
 The first run of this spike used barrel imports and gave 161.6 kB gzip for
 the full program.
 
-**Rule for the implementation.** Each source file of `partytracks` uses deep
+**Rule for the implementation.** Each source file of `effect-cloudflare-webrtc` uses deep
 imports. The package is published without bundling `effect`, so the bundler
 of the application sees these imports.
 
@@ -234,7 +234,7 @@ API-05)?
 | Headers of a JSON `POST`                                 | `content-type: application/json`, `accept`, and also `traceparent` and `b3`.          |
 
 **Finding.** `HttpClient` adds the trace headers `traceparent` and `b3` to
-each request by default. For `partytracks` this has two effects:
+each request by default. For `effect-cloudflare-webrtc` this has two effects:
 
 - With a cross-origin `prefix`, they are custom headers. The browser sends a
   CORS preflight, and the server must permit them.

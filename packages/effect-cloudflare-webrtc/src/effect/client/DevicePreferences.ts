@@ -33,9 +33,9 @@ type Preferences = Readonly<Record<MediaDeviceKind, KindPreferences>>;
 const kinds = ["audioinput", "audiooutput", "videoinput"] as const;
 
 const preferredKey = (kind: MediaDeviceKind) =>
-  `partytracks-${kind}-preferred-device`;
+  `effect-cloudflare-webrtc:${kind}-preferred-device`;
 const deprioritizedKey = (kind: MediaDeviceKind) =>
-  `partytracks-${kind}-deprioritized-devices`;
+  `effect-cloudflare-webrtc:${kind}-deprioritized-devices`;
 
 const isKind = (value: unknown): value is MediaDeviceKind =>
   kinds.some((kind) => kind === value);
@@ -142,7 +142,7 @@ export class DevicePreferences extends Context.Service<
     readonly setPreferred: (device: MediaDeviceInfo) => Effect.Effect<void>;
     readonly deprioritize: (device: MediaDeviceInfo) => Effect.Effect<void>;
   }
->()("partytracks/DevicePreferences") {
+>()("effect-cloudflare-webrtc/DevicePreferences") {
   static layerStorage = (
     storage: PreferenceStorage
   ): Layer.Layer<DevicePreferences> =>

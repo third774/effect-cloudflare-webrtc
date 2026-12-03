@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
 
-import { routePartyTracksRequest } from "../src/server/index";
+import { routeRealtimeRequest } from "../src/server/index";
 
 import type { BrowserType, Page } from "playwright";
 import type { HistoryEntry } from "./api";
@@ -66,7 +66,7 @@ const server = createServer((incoming, outgoing) => {
     outgoing.end(script);
     return;
   }
-  if (!url.pathname.startsWith("/partytracks")) {
+  if (!url.pathname.startsWith("/realtime")) {
     const api = url.pathname === "/plain" ? "plain" : "effect";
     outgoing.setHeader("content-type", "text/html");
     outgoing.end(
@@ -90,7 +90,7 @@ const server = createServer((incoming, outgoing) => {
       body: body.length === 0 ? undefined : body
     });
     // The session lock is on (the default).
-    routePartyTracksRequest({ appId, token, request })
+    routeRealtimeRequest({ appId, token, request })
       .then(async (response) => {
         outgoing.statusCode = response.status;
         const contentType = response.headers.get("content-type");
@@ -523,7 +523,7 @@ async function runBrowser(
 
     // 1b. The session lock of the server route.
     const noToken = await fetch(
-      `${origin}partytracks/sessions/${first.sessionId}/tracks/new`,
+      `${origin}realtime/sessions/${first.sessionId}/tracks/new`,
       { method: "POST", body: "{}" }
     );
     step(
@@ -550,6 +550,36 @@ async function runBrowser(
       received === undefined
         ? (await subscriber.evaluate(() => window.live.log)).join(" | ")
         : `${Date.now() - pullStarted} ms, ${received.bytes} bytes`
+    );
+
+    // 2b. The statistics of the two pages.
+    const [sent, pulledStats] = await Promise.all([
+      publisher.evaluate(() => window.live.stats(3000)),
+      subscriber.evaluate(() => window.live.stats(1000))
+    ]);
+    const sentCanvas = sent.sent.find((track) => track.trackName === "canvas");
+    const sentStream = sentCanvas?.streams[0];
+    const receivedCanvas = pulledStats.received.find(
+      (track) => track.metadata.trackName === "canvas"
+    );
+    step(
+      "stats gives the sent track, with the report of the SFU",
+      sentStream !== undefined &&
+        sentStream.bitrate > 0 &&
+        sentStream.packetsSent > 0 &&
+        sentStream.remote !== null,
+      JSON.stringify({ transport: sent.transport, sent: sentCanvas })
+    );
+    step(
+      "stats gives the pulled track",
+      receivedCanvas !== undefined &&
+        receivedCanvas.bitrate > 0 &&
+        receivedCanvas.packetsReceived > 0 &&
+        receivedCanvas.metadata.sessionId === first.sessionId,
+      JSON.stringify({
+        transport: pulledStats.transport,
+        received: receivedCanvas
+      })
     );
 
     // 3. A track that does not exist (Q-08).

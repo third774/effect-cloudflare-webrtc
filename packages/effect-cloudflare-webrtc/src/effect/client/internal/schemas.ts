@@ -13,7 +13,7 @@ export const ErrorBody = Schema.Struct({
 
 export const NewSessionResponse = Schema.Struct({
   sessionId: Schema.String,
-  /** Added by the partytracks server route when the session lock is on. */
+  /** Added by `routeRealtimeRequest` when the session lock is on. */
   sessionToken: Schema.optional(Schema.String)
 });
 

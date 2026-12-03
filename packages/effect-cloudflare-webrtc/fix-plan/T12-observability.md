@@ -8,12 +8,12 @@
 ## Files you own
 
 - `src/effect/client/RealtimeApi.ts`
-- `src/effect/client/PartyTracks.ts`
+- `src/effect/client/Realtime.ts`
 - `src/effect/client/internal/Session.ts`
 - `src/effect/client/internal/Negotiator.ts`
 - `src/effect/client/ResilientTrack.ts`, `src/effect/client/MediaDevice.ts`
-  (only for `partytracks.acquire`)
-- `src/client/PartyTracks.ts` (only the auth redirect log)
+  (only for `realtime.acquire`)
+- `src/client/Realtime.ts` (only the auth redirect log)
 - `src/tests/Observability.test.ts` (new file)
 
 Change only spans, annotations, and logs. Do not change behavior.
@@ -29,12 +29,12 @@ Change only spans, annotations, and logs. Do not change behavior.
 ## Required
 
 1. Spans, with the names of 04:
-   - `partytracks.session`: one session, from `sessions/new` to its end.
-   - `partytracks.push`, `partytracks.pull`: one attempt of a push or a
+   - `realtime.session`: one session, from `sessions/new` to its end.
+   - `realtime.push`, `realtime.pull`: one attempt of a push or a
      pull.
-   - `partytracks.negotiate`: one exchange of the negotiation queue (push,
+   - `realtime.negotiate`: one exchange of the negotiation queue (push,
      pull, close, update).
-   - `partytracks.acquire`: one device acquisition of `resilientTrack`.
+   - `realtime.acquire`: one device acquisition of `resilientTrack`.
      Add the attributes that 04 lists (for example `sessionId`, `trackName`,
      `mid`) when they are known. The HTTP requests keep their spans from
      `HttpClient`, and they become children of these spans.
@@ -55,7 +55,7 @@ Change only spans, annotations, and logs. Do not change behavior.
 
 - `"BUG-55 a push makes the spans of 04"`: a test tracer that records the
   span names and parents. A push on a new session gives
-  `partytracks.session`, `partytracks.push`, and `partytracks.negotiate`.
+  `realtime.session`, `realtime.push`, and `realtime.negotiate`.
 - `"BUG-55 the logs of a push have sessionId and trackName"`: a test
   logger that records the annotations.
 - `"BUG-55 a Retrying push logs its error"`.

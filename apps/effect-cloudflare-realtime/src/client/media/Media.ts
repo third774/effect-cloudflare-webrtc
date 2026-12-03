@@ -6,12 +6,13 @@ import {
   type MediaDevice as InputDevice,
   MediaDevices,
   Mic,
-  PartyTracks,
+  Realtime,
   Screenshare,
   type SourceError,
   type TrackMetadata,
   type TransformFailed
 } from "effect-cloudflare-webrtc/effect/client"
+import { type LinkSample, summarize } from "./networkQuality.ts"
 import { voiceSpikes } from "./voiceActivity.ts"
 
 export const MediaDevice = Schema.Struct({
@@ -84,6 +85,11 @@ export class Media extends Context.Service<Media, {
   // `speechReportIntervalMillis`. It never emits while the microphone is
   // muted.
   readonly speech: Stream.Stream<void>
+  // A sample of the connection to the SFU every 2 seconds, while a session
+  // is open.
+  readonly link: Stream.Stream<LinkSample>
+  // False while the connection to the SFU is down or is made again.
+  readonly mediaConnected: Stream.Stream<boolean>
   readonly localTrack: (source: LocalSource) => Stream.Stream<MediaStreamTrack>
   readonly pull: (track: TrackRef) => Stream.Stream<MediaStreamTrack>
   readonly playAudio: (
@@ -94,7 +100,7 @@ export class Media extends Context.Service<Media, {
   static readonly layer = Layer.effect(
     Media,
     Effect.gen(function*() {
-      const partyTracks = yield* PartyTracks
+      const realtime = yield* Realtime
       const mediaDevices = yield* MediaDevices
       // In dev mode, the microphone starts muted, so that tabs on one
       // computer do not send each other echoes.
@@ -102,7 +108,7 @@ export class Media extends Context.Service<Media, {
       const camera = yield* Camera.make({ broadcasting: true })
       const screenshare = yield* Screenshare.make({ audio: true })
 
-      // partytracks reports a source as broadcasting only while its broadcast
+      // The package reports a source as broadcasting only while its broadcast
       // track has a consumer. A source that is off gives a fallback track
       // instead, so a consumer for the service's lifetime keeps no device
       // open.
@@ -149,7 +155,7 @@ export class Media extends Context.Service<Media, {
 
       // The track is published while the stream runs.
       const pushed = (track: Stream.Stream<MediaStreamTrack>) =>
-        Stream.unwrap(Effect.map(partyTracks.push(track), (handle) => handle.metadata)).pipe(
+        Stream.unwrap(Effect.map(realtime.push(track), (handle) => handle.metadata)).pipe(
           Stream.map(toTrackRef),
           Stream.prepend([null])
         )
@@ -179,10 +185,26 @@ export class Media extends Context.Service<Media, {
         Stream.throttle({ cost: () => 1, units: 1, duration: speechReportIntervalMillis, strategy: "enforce" })
       )
 
+      const mediaConnected = realtime.session.changes.pipe(
+        Stream.map((session) => {
+          switch (session._tag) {
+            case "Idle":
+            case "Connecting":
+              return true
+            case "Open":
+              return session.connectionState !== "disconnected" && session.connectionState !== "failed"
+            case "Reconnecting":
+            case "Failed":
+              return false
+          }
+        }),
+        Stream.changes
+      )
+
       // The track is pulled while the stream runs.
       const pull = (track: TrackRef) =>
         Stream.unwrap(
-          Effect.map(partyTracks.pull({ ...track, location: "remote" }), (handle) => handle.track)
+          Effect.map(realtime.pull({ ...track, location: "remote" }), (handle) => handle.track)
         )
 
       // Every remote audio track plays through one element. Each track is
@@ -216,10 +238,12 @@ export class Media extends Context.Service<Media, {
         selectMicrophone: (deviceId) => select(microphone, deviceId),
         selectCamera: (deviceId) => select(camera, deviceId),
         speech,
+        link: realtime.stats().pipe(Stream.map(summarize)),
+        mediaConnected,
         localTrack: (source) => source === "camera" ? camera.broadcastTrack : screenshare.video.broadcastTrack,
         pull,
         playAudio
       })
     })
-  ).pipe(Layer.provide(PartyTracks.layerBrowser()))
+  ).pipe(Layer.provide(Realtime.layerBrowser()))
 }

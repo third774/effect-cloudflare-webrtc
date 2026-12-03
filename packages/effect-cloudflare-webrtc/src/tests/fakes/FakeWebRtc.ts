@@ -1,4 +1,4 @@
-// A fake of the parts of WebRTC that partytracks uses. It has no media. It
+// A fake of the parts of WebRTC that this package uses. It has no media. It
 // keeps the state machines that the code depends on: signaling state,
 // transceivers and their `mid` values, connection state events, and sender
 // statistics.
@@ -85,6 +85,8 @@ export class FakeSender implements RTCRtpSender {
   hangNextReplaceTrack = false;
   /** The number of `getStats` calls. */
   statsCalls = 0;
+  /** More statistics for `getStats`. */
+  stats: ReadonlyArray<{ readonly id: string }> = [];
   private encodings: RTCRtpEncodingParameters[];
 
   constructor(
@@ -116,6 +118,7 @@ export class FakeSender implements RTCRtpSender {
       type: "outbound-rtp",
       bytesSent: this.sendsData && this.track !== null ? 1200 : 0
     });
+    for (const stat of this.stats) report.set(stat.id, stat);
     return Promise.resolve(report);
   }
   replaceTrack(withTrack: MediaStreamTrack | null): Promise<void> {
@@ -144,6 +147,8 @@ export class FakeReceiver implements RTCRtpReceiver {
   transform: RTCRtpReceiver["transform"] = null;
   readonly transport = null;
   readonly track: FakeMediaStreamTrack;
+  /** The statistics of `getStats`. */
+  stats: ReadonlyArray<{ readonly id: string }> = [];
 
   constructor(kind: "audio" | "video") {
     this.track = new FakeMediaStreamTrack(kind, `remote ${kind}`);
@@ -156,7 +161,7 @@ export class FakeReceiver implements RTCRtpReceiver {
     return { codecs: [], headerExtensions: [], rtcp: {} };
   }
   getStats(): Promise<RTCStatsReport> {
-    return Promise.resolve(new Map<string, unknown>());
+    return Promise.resolve(new Map(this.stats.map((stat) => [stat.id, stat])));
   }
   getSynchronizationSources(): RTCRtpSynchronizationSource[] {
     return [];
@@ -485,7 +490,7 @@ export class FakePeerConnection
     this.signalingState = "closed";
   }
 
-  // --- Not used by partytracks --------------------------------------------
+  // --- Not used by this package -------------------------------------------
 
   addIceCandidate(): Promise<void> {
     return Promise.resolve();
@@ -505,8 +510,10 @@ export class FakePeerConnection
   getSenders(): RTCRtpSender[] {
     return this.transceivers.map((t) => t.sender);
   }
+  /** The statistics of `getStats`. */
+  stats: ReadonlyArray<{ readonly id: string }> = [];
   getStats(): Promise<RTCStatsReport> {
-    return Promise.resolve(new Map<string, unknown>());
+    return Promise.resolve(new Map(this.stats.map((stat) => [stat.id, stat])));
   }
   removeTrack(): void {}
   restartIce(): void {}

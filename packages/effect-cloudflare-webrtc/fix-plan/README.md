@@ -65,7 +65,7 @@ graph LR
 
 Why this order:
 
-- `src/effect/client/PartyTracks.ts` and `internal/Session.ts` have most of
+- `src/effect/client/Realtime.ts` and `internal/Session.ts` have most of
   the defects. Wave 1 splits them by region: T07 owns the returned objects,
   T08b owns the push and pull loops, T08a owns the session supervisor. The
   task files say which region each task owns.
@@ -87,44 +87,44 @@ Why this order:
 | [T02](./T02-negotiator.md)                  | 39, 44, 57, 34 (queue), 22     | –                            | `Negotiator.ts`, `errorAction.ts`                                |
 | [T03](./T03-devices.md)                     | 47, 48                         | –                            | `DevicePreferences.ts`, `devicePriority.ts`, `ResilientTrack.ts` |
 | [T04](./T04-screenshare.md)                 | 49                             | –                            | `Screenshare.ts`                                                 |
-| [T05](./T05-server-path.md)                 | 54                             | –                            | `routePartyTracksRequest.ts`                                     |
+| [T05](./T05-server-path.md)                 | 54                             | –                            | `routeRealtimeRequest.ts`                                        |
 | [T06](./T06-audiosink-dispose.md)           | 51                             | –                            | `client/sources.ts`, `AudioSink.ts`                              |
-| [T07](./T07-latest-wins.md)                 | 38                             | –                            | `Subscribable.ts`, returned objects of `PartyTracks.ts`          |
+| [T07](./T07-latest-wins.md)                 | 38                             | –                            | `Subscribable.ts`, returned objects of `Realtime.ts`             |
 | [T08a](./T08a-session.md)                   | 35, 37                         | –                            | `Session.ts` (supervisor)                                        |
-| [T08b](./T08b-push-pull-state.md)           | 36, 41, 45, 46                 | –                            | `PartyTracks.ts` (loops), `Errors.ts`                            |
-| [T09](./T09-interruptible-acquire.md)       | 42                             | T02, T08a, T08b              | `PartyTracks.ts`, `Session.ts`                                   |
-| [T10](./T10-setters-and-shared-rid.md)      | 40 (core), 43                  | T07, T09                     | `PartyTracks.ts`, `Session.ts`                                   |
-| [T11](./T11-react-and-setter-errors.md)     | 52, 53, 40 (React)             | –                            | `react/index.ts`, `client/PartyTracks.ts` (setters)              |
+| [T08b](./T08b-push-pull-state.md)           | 36, 41, 45, 46                 | –                            | `Realtime.ts` (loops), `Errors.ts`                               |
+| [T09](./T09-interruptible-acquire.md)       | 42                             | T02, T08a, T08b              | `Realtime.ts`, `Session.ts`                                      |
+| [T10](./T10-setters-and-shared-rid.md)      | 40 (core), 43                  | T07, T09                     | `Realtime.ts`, `Session.ts`                                      |
+| [T11](./T11-react-and-setter-errors.md)     | 52, 53, 40 (React)             | –                            | `react/index.ts`, `client/Realtime.ts` (setters)                 |
 | [T12](./T12-observability.md)               | 55                             | T01–T03, T08a, T08b, T09–T11 | most files                                                       |
 | [T13](./T13-live-verification.md)           | 56, 57 (verify)                | T02, `live/.env`             | `live/*`                                                         |
-| [T14](./T14-push-retry-same-transceiver.md) | 57 (the defect that T13 found) | T02, T09, T13                | `Negotiator.ts`, `PartyTracks.ts` (`publishOnce`)                |
+| [T14](./T14-push-retry-same-transceiver.md) | 57 (the defect that T13 found) | T02, T09, T13                | `Negotiator.ts`, `Realtime.ts` (`publishOnce`)                   |
 
 Critical path: T08b (or T02) → T09 → T10 → T12. At most 10 subagents run at
 the same time (wave 1).
 
 ## Coverage
 
-| Issue                                              | Task                               |
-| -------------------------------------------------- | ---------------------------------- |
-| BUG-34                                             | T01 (body), T02 (SDP calls)        |
-| BUG-35, 37                                         | T08a                               |
-| BUG-36, 41, 45, 46                                 | T08b                               |
-| BUG-38                                             | T07 (API), T10 (internal streams)  |
-| BUG-39, 44, 57                                     | T02 (57 also T13 and T14)          |
-| BUG-40                                             | T10 (core), T11 (React)            |
-| BUG-42                                             | T09                                |
-| BUG-43                                             | T10                                |
-| BUG-47, 48                                         | T03                                |
-| BUG-49                                             | T04                                |
-| BUG-50                                             | Deferred (no task)                 |
-| BUG-51                                             | T06                                |
-| BUG-52, 53                                         | T11                                |
-| BUG-54                                             | T05                                |
-| BUG-55                                             | T12                                |
-| BUG-56                                             | T13 (fix after the result, if any) |
-| Other: no test of a negotiated close tried again   | T02 (fake), T13 (real SFU)         |
-| Other: `partytracks_session_token_invalid` mapping | M (wiki only, see decisions)       |
-| Wiki drift: Q-08 rows, RISK-2, 04 §7               | M, from the task reports           |
+| Issue                                            | Task                               |
+| ------------------------------------------------ | ---------------------------------- |
+| BUG-34                                           | T01 (body), T02 (SDP calls)        |
+| BUG-35, 37                                       | T08a                               |
+| BUG-36, 41, 45, 46                               | T08b                               |
+| BUG-38                                           | T07 (API), T10 (internal streams)  |
+| BUG-39, 44, 57                                   | T02 (57 also T13 and T14)          |
+| BUG-40                                           | T10 (core), T11 (React)            |
+| BUG-42                                           | T09                                |
+| BUG-43                                           | T10                                |
+| BUG-47, 48                                       | T03                                |
+| BUG-49                                           | T04                                |
+| BUG-50                                           | Deferred (no task)                 |
+| BUG-51                                           | T06                                |
+| BUG-52, 53                                       | T11                                |
+| BUG-54                                           | T05                                |
+| BUG-55                                           | T12                                |
+| BUG-56                                           | T13 (fix after the result, if any) |
+| Other: no test of a negotiated close tried again | T02 (fake), T13 (real SFU)         |
+| Other: `realtime_session_token_invalid` mapping  | M (wiki only, see decisions)       |
+| Wiki drift: Q-08 rows, RISK-2, 04 §7             | M, from the task reports           |
 
 ## Decisions made for this plan
 
@@ -139,8 +139,8 @@ the same time (wave 1).
 - **BUG-50:** deferred by the person on 2026-12-03. No task changes what a
   `Readable` input that becomes `undefined` does.
 - **BUG-54:** the route refuses encoded slashes, backslashes, and dot
-  segments with 400 `partytracks_invalid_path`, in all modes.
-- **`partytracks_session_token_invalid`:** stays `ReplaceSession`, because
+  segments with 400 `realtime_invalid_path`, in all modes.
+- **`realtime_session_token_invalid`:** stays `ReplaceSession`, because
   a new session gets a new token (the usual cause is an expired token). The
   manager changes the Q-08 row "`401` from the proxy route".
 - **BUG-36:** a new `SessionFailed` error in the `Failed` state of push and

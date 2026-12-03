@@ -8,7 +8,7 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 
-import { PartyTracks } from "../effect/client/PartyTracks";
+import { Realtime } from "../effect/client/Realtime";
 import { resilientTrack } from "../effect/client/ResilientTrack";
 import { FakeMediaBackend, makeDevice } from "./fakes/FakeMedia";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
@@ -16,7 +16,7 @@ import { eventually, makeTestEnvironment, waitForTag } from "./helpers";
 import { makePlainClient, until } from "./plain/helpers";
 
 import type { LogEntry } from "../client/logging";
-import type { PartyTracks as PlainPartyTracks } from "../client/PartyTracks";
+import type { Realtime as PlainRealtime } from "../client/Realtime";
 import type { TrackMetadata } from "../effect/client/TrackMetadata";
 
 const audio = () => new FakeMediaStreamTrack("audio");
@@ -91,23 +91,23 @@ describe("Observability", () => {
     const env = makeTestEnvironment();
     const tracer = makeRecordingTracer();
     return Effect.gen(function* () {
-      const partyTracks = yield* PartyTracks;
-      const pushed = yield* partyTracks.push(Stream.make(audio()), {
+      const realtime = yield* Realtime;
+      const pushed = yield* realtime.push(Stream.make(audio()), {
         trackName: "mic"
       });
       yield* waitForTag(pushed.state.get, "Published");
 
       const spans = tracer.read();
-      const session = spans.find((span) => span.name === "partytracks.session");
-      const push = spans.find((span) => span.name === "partytracks.push");
+      const session = spans.find((span) => span.name === "realtime.session");
+      const push = spans.find((span) => span.name === "realtime.push");
       const negotiate = spans.find(
-        (span) => span.name === "partytracks.negotiate"
+        (span) => span.name === "realtime.negotiate"
       );
 
       expect(session).toBeDefined();
       expect(push).toBeDefined();
       expect(negotiate).toBeDefined();
-      expect(negotiate?.parent).toBe("partytracks.push");
+      expect(negotiate?.parent).toBe("realtime.push");
       expect(session?.attributes.get("sessionId")).toBe("session-0");
       expect(push?.attributes.get("sessionId")).toBe("session-0");
       expect(push?.attributes.get("trackName")).toBe("mic");
@@ -127,8 +127,8 @@ describe("Observability", () => {
         status: 503,
         body: { errorCode: "temporarily_unavailable_error" }
       });
-      const partyTracks = yield* PartyTracks;
-      const pushed = yield* partyTracks.push(Stream.make(audio()), {
+      const realtime = yield* Realtime;
+      const pushed = yield* realtime.push(Stream.make(audio()), {
         trackName: "mic"
       });
       yield* waitForTag(pushed.state.get, "Published", 500);
@@ -152,22 +152,20 @@ describe("Observability", () => {
     const env = makeTestEnvironment();
     const tracer = makeRecordingTracer();
     return Effect.gen(function* () {
-      const partyTracks = yield* PartyTracks;
-      const pulled = yield* partyTracks.pull(remote("camera"));
+      const realtime = yield* Realtime;
+      const pulled = yield* realtime.pull(remote("camera"));
       yield* waitForTag(pulled.state.get, "Live");
 
       const spans = tracer.read();
-      const pull = spans.find((span) => span.name === "partytracks.pull");
+      const pull = spans.find((span) => span.name === "realtime.pull");
       const negotiate = spans.find(
-        (span) => span.name === "partytracks.negotiate"
+        (span) => span.name === "realtime.negotiate"
       );
 
-      expect(spans.some((span) => span.name === "partytracks.session")).toBe(
-        true
-      );
+      expect(spans.some((span) => span.name === "realtime.session")).toBe(true);
       expect(pull?.attributes.get("trackName")).toBe("camera");
       expect(pull?.attributes.get("mid")).toBe("0");
-      expect(negotiate?.parent).toBe("partytracks.pull");
+      expect(negotiate?.parent).toBe("realtime.pull");
     }).pipe(Effect.provide(env.layer), Effect.provide(tracer.layer));
   });
 
@@ -186,7 +184,7 @@ describe("Observability", () => {
 
       const acquire = tracer
         .read()
-        .find((span) => span.name === "partytracks.acquire");
+        .find((span) => span.name === "realtime.acquire");
       expect(acquire?.attributes.get("kind")).toBe("audioinput");
       expect(acquire?.attributes.get("deviceId")).toBe(builtIn.deviceId);
     }).pipe(Effect.provide(media.layer), Effect.provide(tracer.layer));
@@ -202,8 +200,8 @@ describe("Observability", () => {
         status: 503,
         body: { errorCode: "temporarily_unavailable_error" }
       });
-      const partyTracks = yield* PartyTracks;
-      const pushed = yield* partyTracks.push(Stream.make(audio()), {
+      const realtime = yield* Realtime;
+      const pushed = yield* realtime.push(Stream.make(audio()), {
         trackName: "mic"
       });
       yield* waitForTag(pushed.state.get, "Published", 500);
@@ -218,22 +216,22 @@ describe("Observability", () => {
 });
 
 describe("BUG-55 Q-12", () => {
-  const clients: PlainPartyTracks[] = [];
+  const clients: PlainRealtime[] = [];
   afterEach(async () => {
     await Promise.all(clients.splice(0).map((client) => client.dispose()));
   });
 
   it("BUG-55 Q-12 an auth redirect with no handler is logged", async () => {
     const entries: LogEntry[] = [];
-    const { sfu, partyTracks } = makePlainClient({
+    const { sfu, realtime } = makePlainClient({
       logger: (entry) => entries.push(entry),
       retry: { initialDelay: 5 }
     });
-    clients.push(partyTracks);
+    clients.push(realtime);
     // Two redirects in a row are one series, so there is one error.
     sfu.respondOnce("/sessions/new", "redirect");
     sfu.respondOnce("/sessions/new", "redirect");
-    const pushed = partyTracks.push(audio());
+    const pushed = realtime.push(audio());
     await until(() => pushed.metadata.get());
 
     const errors = entries.filter((entry) => entry.level === "error");

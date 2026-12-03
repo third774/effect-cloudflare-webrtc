@@ -229,7 +229,7 @@ export const resilientTrack = (
         }).pipe(
           Effect.annotateLogs({ kind, deviceId: device.deviceId }),
           Effect.scoped,
-          Effect.withSpan("partytracks.acquire", {
+          Effect.withSpan("realtime.acquire", {
             attributes: { kind, deviceId: device.deviceId }
           })
         );

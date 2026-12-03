@@ -8,10 +8,10 @@
 ## Files you own
 
 - `src/react/index.ts`
-- `src/client/PartyTracks.ts` (only the `setSendEncodings` and
+- `src/client/Realtime.ts` (only the `setSendEncodings` and
   `setPreferredRid` methods of the handles)
 - `src/tests/plain/react.test.ts`
-- `src/tests/plain/PartyTracks.test.ts`
+- `src/tests/plain/Realtime.test.ts`
 
 ## Read first
 

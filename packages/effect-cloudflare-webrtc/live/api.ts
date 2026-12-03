@@ -1,3 +1,5 @@
+import type { ConnectionStats } from "../src/effect/client/index";
+
 // What a live test page gives to the runner. The Effect page and the plain
 // page have the same functions.
 interface Metadata {
@@ -58,6 +60,8 @@ export interface LiveApi {
     sessionId: string | undefined;
     connectionState: string | undefined;
   }>;
+  /** The first sample of the statistics, after `interval` milliseconds. */
+  stats(interval: number): Promise<ConnectionStats>;
   /** Ends the current peer connection. */
   killConnection(): boolean;
   history(): Promise<ReadonlyArray<HistoryEntry>>;

@@ -424,7 +424,7 @@ export const makeNegotiator = (options: {
           }
         }).pipe(
           Effect.annotateLogs({ sessionId: auth.sessionId }),
-          Effect.withSpan("partytracks.negotiate")
+          Effect.withSpan("realtime.negotiate")
         )
       )
     ).pipe(
@@ -552,7 +552,7 @@ export const makeNegotiator = (options: {
           }
         }).pipe(
           Effect.annotateLogs({ sessionId: auth.sessionId }),
-          Effect.withSpan("partytracks.negotiate")
+          Effect.withSpan("realtime.negotiate")
         )
       )
     ).pipe(
@@ -651,7 +651,7 @@ export const makeNegotiator = (options: {
           complete(Exit.void);
         }).pipe(
           Effect.annotateLogs({ sessionId: auth.sessionId }),
-          Effect.withSpan("partytracks.negotiate")
+          Effect.withSpan("realtime.negotiate")
         )
       )
     ).pipe(
@@ -708,7 +708,7 @@ export const makeNegotiator = (options: {
             }
           }).pipe(
             Effect.annotateLogs({ sessionId: auth.sessionId }),
-            Effect.withSpan("partytracks.negotiate")
+            Effect.withSpan("realtime.negotiate")
           )
         )
     };

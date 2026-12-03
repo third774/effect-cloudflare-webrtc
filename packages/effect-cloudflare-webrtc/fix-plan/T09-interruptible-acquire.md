@@ -7,7 +7,7 @@
 
 ## Files you own
 
-- `src/effect/client/PartyTracks.ts` (`publishOnce`, `pullOnce`)
+- `src/effect/client/Realtime.ts` (`publishOnce`, `pullOnce`)
 - `src/effect/client/internal/Session.ts` (the pull `RcMap` lookup)
 - `src/effect/client/internal/Negotiator.ts` (only if the batch needs a
   change, see item 3)

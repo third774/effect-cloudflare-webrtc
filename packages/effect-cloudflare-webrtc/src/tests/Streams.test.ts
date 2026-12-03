@@ -4,7 +4,7 @@ import * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
-import { pullStream, pushStream } from "../effect/client/PartyTracks";
+import { pullStream, pushStream } from "../effect/client/Realtime";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
 import { advance, eventually, makeTestEnvironment } from "./helpers";
 

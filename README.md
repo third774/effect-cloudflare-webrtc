@@ -5,7 +5,7 @@ A pnpm workspace with two projects:
 | Folder                                                                     | What it is                                                                                         |
 | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | [`apps/effect-cloudflare-realtime`](./apps/effect-cloudflare-realtime)     | A video conferencing app on Cloudflare Workers, Durable Objects and the Realtime SFU, with Effect. |
-| [`packages/effect-cloudflare-webrtc`](./packages/effect-cloudflare-webrtc) | partytracks on Effect: push and pull media tracks with the Realtime SFU. The app imports it.       |
+| [`packages/effect-cloudflare-webrtc`](./packages/effect-cloudflare-webrtc) | WebRTC on Effect: push and pull media tracks with the Realtime SFU. The app imports it.           |
 
 The app imports the build of the package (`packages/effect-cloudflare-webrtc/dist`).
 The root scripts build the package first:

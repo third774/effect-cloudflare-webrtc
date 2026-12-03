@@ -2,16 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import { sessionTokenHeader as clientSessionTokenHeader } from "../effect/client/RealtimeApi";
 import {
-  routePartyTracksRequest,
+  routeRealtimeRequest,
   sessionTokenHeader,
   sessionTokenInvalidCode
 } from "../server/index";
 import {
   invalidPathCode,
   pathEscapesSession
-} from "../server/routePartyTracksRequest";
+} from "../server/routeRealtimeRequest";
 
-import type { RoutePartyTracksRequestOptions } from "../server/index";
+import type { RouteRealtimeRequestOptions } from "../server/index";
 
 interface Upstream {
   readonly url: string;
@@ -43,9 +43,9 @@ function makeUpstream(
 const route = (
   upstream: ReturnType<typeof makeUpstream>,
   request: Request,
-  options: Partial<RoutePartyTracksRequestOptions> = {}
+  options: Partial<RouteRealtimeRequestOptions> = {}
 ) =>
-  routePartyTracksRequest({
+  routeRealtimeRequest({
     appId: "app",
     token: "app-token",
     request,
@@ -65,11 +65,11 @@ const http = (method: string, path: string, headers: HeadersInit = {}) =>
 
 async function newSession(
   upstream: ReturnType<typeof makeUpstream>,
-  options: Partial<RoutePartyTracksRequestOptions> = {}
+  options: Partial<RouteRealtimeRequestOptions> = {}
 ): Promise<string> {
   const response = await route(
     upstream,
-    post("/partytracks/sessions/new"),
+    post("/realtime/sessions/new"),
     options
   );
   const body: unknown = await response.json();
@@ -84,7 +84,7 @@ async function newSession(
   throw new Error("The response has no sessionToken");
 }
 
-describe("routePartyTracksRequest", () => {
+describe("routeRealtimeRequest", () => {
   it("SRV-01 a request under the prefix goes to the app of the Realtime API, with the app token and the query string", async () => {
     const upstream = makeUpstream(() => Response.json({ ok: true }));
     const response = await route(
@@ -108,10 +108,7 @@ describe("routePartyTracksRequest", () => {
 
   it("SRV-02 a path that is not under the prefix gives 404", async () => {
     const upstream = makeUpstream();
-    for (const path of [
-      "/other/sessions/new",
-      "/partytracksfoo/sessions/new"
-    ]) {
+    for (const path of ["/other/sessions/new", "/realtimefoo/sessions/new"]) {
       const response = await route(upstream, post(path));
       expect(response.status).toBe(404);
     }
@@ -122,7 +119,7 @@ describe("routePartyTracksRequest", () => {
     const upstream = makeUpstream();
     const response = await route(
       upstream,
-      post("/partytracks/generate-ice-servers")
+      post("/realtime/generate-ice-servers")
     );
     expect(await response.json()).toEqual({
       iceServers: [
@@ -140,7 +137,7 @@ describe("routePartyTracksRequest", () => {
     );
     const response = await route(
       upstream,
-      post("/partytracks/generate-ice-servers"),
+      post("/realtime/generate-ice-servers"),
       { turnServerAppId: "turn-app", turnServerAppToken: "turn-token" }
     );
     expect(await response.json()).toEqual({
@@ -157,7 +154,7 @@ describe("routePartyTracksRequest", () => {
     const upstream = makeUpstream();
     await route(
       upstream,
-      post("/partytracks/sessions/new", undefined, {
+      post("/realtime/sessions/new", undefined, {
         Cookie: "login=secret",
         Authorization: "Bearer of-the-application",
         [sessionTokenHeader]: "token",
@@ -182,7 +179,7 @@ describe("routePartyTracksRequest", () => {
       duplex: "half"
     };
     const request = new Request(
-      "https://example.com/partytracks/sessions/s1/renegotiate",
+      "https://example.com/realtime/sessions/s1/renegotiate",
       withDuplex
     );
     expect(request.headers.has("content-length")).toBe(false);
@@ -192,7 +189,7 @@ describe("routePartyTracksRequest", () => {
 
   it("SRV-04 Q-16a the response of sessions/new has a session token in the body, and no cookie", async () => {
     const upstream = makeUpstream();
-    const response = await route(upstream, post("/partytracks/sessions/new"));
+    const response = await route(upstream, post("/realtime/sessions/new"));
     expect(response.status).toBe(201);
     expect(response.headers.get("set-cookie")).toBeNull();
     const body: unknown = await response.json();
@@ -203,7 +200,7 @@ describe("routePartyTracksRequest", () => {
   it("SRV-04 Q-16a a session request needs the token of that session", async () => {
     const upstream = makeUpstream();
     const token = await newSession(upstream);
-    const path = "/partytracks/sessions/abc/tracks/new";
+    const path = "/realtime/sessions/abc/tracks/new";
 
     const withToken = await route(
       upstream,
@@ -217,7 +214,7 @@ describe("routePartyTracksRequest", () => {
       await route(
         upstream,
         post(
-          "/partytracks/sessions/other/tracks/new",
+          "/realtime/sessions/other/tracks/new",
           {},
           { [sessionTokenHeader]: token }
         )
@@ -245,7 +242,7 @@ describe("routePartyTracksRequest", () => {
     const upstream = makeUpstream();
     const response = await route(
       upstream,
-      post("/partytracks/adapters/websocket/new", {})
+      post("/realtime/adapters/websocket/new", {})
     );
     expect(response.status).toBe(403);
     expect(upstream.requests).toEqual([]);
@@ -253,13 +250,13 @@ describe("routePartyTracksRequest", () => {
 
   it("SRV-05 with the lock off, the response is not changed and no token is necessary", async () => {
     const upstream = makeUpstream();
-    const created = await route(upstream, post("/partytracks/sessions/new"), {
+    const created = await route(upstream, post("/realtime/sessions/new"), {
       lockSessionToInitiator: false
     });
     expect(await created.json()).toEqual({ sessionId: "abc" });
     const next = await route(
       upstream,
-      post("/partytracks/sessions/abc/tracks/new", {}),
+      post("/realtime/sessions/abc/tracks/new", {}),
       { lockSessionToInitiator: false }
     );
     expect(next.status).toBe(201);
@@ -270,7 +267,7 @@ describe("routePartyTracksRequest", () => {
     const token = await newSession(upstream, { sessionTokenSecret: "secret" });
     const request = () =>
       post(
-        "/partytracks/sessions/abc/tracks/new",
+        "/realtime/sessions/abc/tracks/new",
         {},
         { [sessionTokenHeader]: token }
       );
@@ -289,7 +286,7 @@ describe("routePartyTracksRequest", () => {
     const response = await route(
       upstream,
       post(
-        "/partytracks/sessions/abc/tracks/new",
+        "/realtime/sessions/abc/tracks/new",
         {},
         { [sessionTokenHeader]: token }
       )
@@ -301,14 +298,14 @@ describe("routePartyTracksRequest", () => {
     const upstream = makeUpstream(() =>
       Response.json({ errorCode: "unauthorized" }, { status: 401 })
     );
-    const response = await route(upstream, post("/partytracks/sessions/new"));
+    const response = await route(upstream, post("/realtime/sessions/new"));
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ errorCode: "unauthorized" });
   });
 
   it("BUG-32 a sessions/new response with no session ID gets no token", async () => {
     const upstream = makeUpstream(() => new Response("not json"));
-    const response = await route(upstream, post("/partytracks/sessions/new"));
+    const response = await route(upstream, post("/realtime/sessions/new"));
     expect(await response.text()).toBe("not json");
   });
 
@@ -320,7 +317,7 @@ describe("routePartyTracksRequest", () => {
     const response = await route(
       upstream,
       post(
-        "/partytracks/sessions/A/x%2f..%2f..%2fB/tracks/close",
+        "/realtime/sessions/A/x%2f..%2f..%2fB/tracks/close",
         {},
         { [sessionTokenHeader]: token }
       )
@@ -334,7 +331,7 @@ describe("routePartyTracksRequest", () => {
     const unlocked = await route(
       upstream,
       post(
-        "/partytracks/sessions/A/x%2f..%2f..%2fB/tracks/close",
+        "/realtime/sessions/A/x%2f..%2f..%2fB/tracks/close",
         {},
         { [sessionTokenHeader]: token }
       ),
@@ -379,7 +376,7 @@ describe("routePartyTracksRequest", () => {
       const response = await route(
         upstream,
         post(
-          `/partytracks/sessions/A/${segment}/tracks/close`,
+          `/realtime/sessions/A/${segment}/tracks/close`,
           {},
           { [sessionTokenHeader]: token }
         )
@@ -403,13 +400,13 @@ describe("routePartyTracksRequest", () => {
     const token = await newSession(upstream);
     const auth = { [sessionTokenHeader]: token };
     const requests = [
-      http("GET", "/partytracks/generate-ice-servers"),
-      post("/partytracks/sessions/new"),
-      http("GET", "/partytracks/sessions/abc", auth),
-      post("/partytracks/sessions/abc/tracks/new", {}, auth),
-      http("PUT", "/partytracks/sessions/abc/renegotiate", auth),
-      http("PUT", "/partytracks/sessions/abc/tracks/update", auth),
-      http("PUT", "/partytracks/sessions/abc/tracks/close", auth)
+      http("GET", "/realtime/generate-ice-servers"),
+      post("/realtime/sessions/new"),
+      http("GET", "/realtime/sessions/abc", auth),
+      post("/realtime/sessions/abc/tracks/new", {}, auth),
+      http("PUT", "/realtime/sessions/abc/renegotiate", auth),
+      http("PUT", "/realtime/sessions/abc/tracks/update", auth),
+      http("PUT", "/realtime/sessions/abc/tracks/close", auth)
     ];
     const before = upstream.requests.length;
     for (const request of requests) {

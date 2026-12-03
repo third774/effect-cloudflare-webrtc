@@ -4,15 +4,15 @@ import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import { browserRequestInit } from "../effect/client/PartyTracks";
+import { browserRequestInit } from "../effect/client/Realtime";
 import { RealtimeApi, sessionTokenHeader } from "../effect/client/RealtimeApi";
 import { fakePrefix, FakeSfu } from "./fakes/FakeSfu";
 
-import type { PartyTracksConfig } from "../effect/client/Config";
+import type { RealtimeConfig } from "../effect/client/Config";
 
 const withApi = <A, E>(
   f: (api: RealtimeApi["Service"], sfu: FakeSfu) => Effect.Effect<A, E>,
-  config: PartyTracksConfig = {}
+  config: RealtimeConfig = {}
 ) => {
   const sfu = new FakeSfu();
   return Effect.gen(function* () {

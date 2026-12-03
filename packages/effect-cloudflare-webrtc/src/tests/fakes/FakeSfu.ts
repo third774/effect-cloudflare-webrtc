@@ -1,6 +1,7 @@
-// A fake of the partytracks server route and the Realtime SFU API behind it.
-// It is an `HttpClient` layer. It records each request, answers as the SFU
-// does for the normal cases, and lets a test replace an answer.
+// A fake of the server route (`routeRealtimeRequest`) and the Realtime SFU
+// API behind it. It is an `HttpClient` layer. It records each request,
+// answers as the SFU does for the normal cases, and lets a test replace an
+// answer.
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Latch from "effect/Latch";
@@ -11,7 +12,7 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 /** The `prefix` that tests give to the configuration. */
-export const fakePrefix = "https://app.test/partytracks";
+export const fakePrefix = "https://app.test/realtime";
 
 export interface RecordedRequest {
   readonly method: string;

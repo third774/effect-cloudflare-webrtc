@@ -1,6 +1,16 @@
 // The states and errors of the plain API. They are plain objects with a
 // `_tag` field. They have the same shape as the values of the Effect API.
 
+export type {
+  ConnectionStats,
+  QualityLimitationReason,
+  ReceivedTrackStats,
+  RemoteReceptionStats,
+  SentStreamStats,
+  SentTrackStats,
+  TransportStats
+} from "../effect/client/ConnectionStats";
+
 export interface TrackMetadata {
   readonly sessionId: string;
   readonly trackName: string;

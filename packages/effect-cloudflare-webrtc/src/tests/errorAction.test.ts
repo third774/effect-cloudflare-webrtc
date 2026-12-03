@@ -93,7 +93,7 @@ describe("Q-08 the action for each error", () => {
         new ApiResponseError({
           endpoint: "/x",
           status: 401,
-          errorCode: "partytracks_session_token_invalid"
+          errorCode: "realtime_session_token_invalid"
         })
       )
     ).toBe("ReplaceSession");

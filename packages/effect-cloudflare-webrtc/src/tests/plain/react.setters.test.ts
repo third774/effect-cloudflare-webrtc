@@ -6,13 +6,13 @@ import { usePulledTrack, usePushedTrack } from "../../react/index";
 import { FakeMediaStreamTrack } from "../fakes/FakeWebRtc";
 import { makePlainClient, sleep, until } from "./helpers";
 
-import type { PartyTracks } from "../../client/PartyTracks";
+import type { Realtime } from "../../client/Realtime";
 import type { TrackMetadata } from "../../client/types";
 
-const clients: PartyTracks[] = [];
+const clients: Realtime[] = [];
 const client = () => {
   const made = makePlainClient();
-  clients.push(made.partyTracks);
+  clients.push(made.realtime);
   return made;
 };
 afterEach(async () => {
@@ -32,7 +32,7 @@ const settle = (check: () => unknown) => act(() => until(check));
 describe("React setters during negotiation", () => {
   it("BUG-40 usePushedTrack and usePulledTrack apply a change during negotiation", async () => {
     {
-      const { sfu, peerConnections, partyTracks } = client();
+      const { sfu, peerConnections, realtime } = client();
       // The response waits, so that the push stays in `Negotiating` while the
       // encodings change.
       sfu.respondOnce("/tracks/new", {
@@ -47,7 +47,7 @@ describe("React setters during negotiation", () => {
       const track = new FakeMediaStreamTrack("audio");
       const { result, rerender } = renderHook(
         ({ maxBitrate }) =>
-          usePushedTrack(partyTracks, track, {
+          usePushedTrack(realtime, track, {
             sendEncodings: [{ maxBitrate }]
           }),
         { initialProps: { maxBitrate: 1000 } }
@@ -63,7 +63,7 @@ describe("React setters during negotiation", () => {
     }
 
     {
-      const { sfu, partyTracks } = client();
+      const { sfu, realtime } = client();
       // The response waits, so that the pull stays in `Negotiating` while the
       // layer changes.
       sfu.respondOnce("/tracks/new", {
@@ -80,7 +80,7 @@ describe("React setters during negotiation", () => {
       });
       const { result, rerender } = renderHook(
         ({ preferredRid }) =>
-          usePulledTrack(partyTracks, remote("camera"), { preferredRid }),
+          usePulledTrack(realtime, remote("camera"), { preferredRid }),
         { initialProps: { preferredRid: "h" } }
       );
       await settle(() => sfu.requestsTo("/tracks/new").length === 1);

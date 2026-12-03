@@ -54,7 +54,9 @@ describe("DevicePreferences", () => {
         expect(yield* preferences.preferred("videoinput").get).toBeUndefined();
         expect(
           JSON.parse(
-            fake.items.get("partytracks-audioinput-preferred-device") ?? ""
+            fake.items.get(
+              "effect-cloudflare-webrtc:audioinput-preferred-device"
+            ) ?? ""
           )
         ).toEqual({ kind: "audioinput", label: "Headset" });
       }).pipe(Effect.provide(DevicePreferences.layerStorage(fake.storage)));
@@ -64,11 +66,11 @@ describe("DevicePreferences", () => {
   it.effect("PREF-01 a value that version 0 stored is read", () => {
     const fake = new FakeStorage();
     fake.items.set(
-      "partytracks-videoinput-preferred-device",
+      "effect-cloudflare-webrtc:videoinput-preferred-device",
       JSON.stringify(camera)
     );
     fake.items.set(
-      "partytracks-audioinput-deprioritized-devices",
+      "effect-cloudflare-webrtc:audioinput-deprioritized-devices",
       JSON.stringify([usb, "not a device"])
     );
     return Effect.gen(function* () {

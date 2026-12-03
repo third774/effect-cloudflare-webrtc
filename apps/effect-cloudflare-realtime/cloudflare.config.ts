@@ -9,7 +9,7 @@ export default defineConfig({
 		entrypoint,
 		assets: {
 			notFoundHandling: "single-page-application",
-			runWorkerFirst: ["/api/*", "/partytracks/*"],
+			runWorkerFirst: ["/api/*", "/realtime/*"],
 		},
 		exports: {
 			// The Effect Cluster classes. Rooms are entities on `ClusterEntity`.

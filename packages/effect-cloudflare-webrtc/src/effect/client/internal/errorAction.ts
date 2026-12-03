@@ -38,8 +38,8 @@ const actionByErrorCode: Readonly<Record<string, ErrorAction>> = {
   backend_error: "Retry",
   internal_error: "Retry",
   invalid_session_description: "ReplaceSession",
-  // From the partytracks server route: the session token expired.
-  partytracks_session_token_invalid: "ReplaceSession"
+  // From the server route (`routeRealtimeRequest`): the session token expired.
+  realtime_session_token_invalid: "ReplaceSession"
 };
 
 function actionForCode(errorCode: string, status: number): ErrorAction {

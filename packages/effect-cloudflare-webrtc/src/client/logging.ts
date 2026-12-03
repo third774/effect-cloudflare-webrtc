@@ -30,7 +30,7 @@ export function setLogLevel(level: LogLevel): void {
 }
 
 const toConsole = (entry: LogEntry) => {
-  console[entry.level]("[partytracks]", ...entry.message);
+  console[entry.level]("[effect-cloudflare-webrtc]", ...entry.message);
 };
 
 /** Sends the logs of the Effect core to the console or to a function. */

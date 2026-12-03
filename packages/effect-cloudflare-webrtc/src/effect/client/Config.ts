@@ -8,8 +8,8 @@ import * as Schedule from "effect/Schedule";
  */
 export type RetrySchedule = Schedule.Schedule<unknown, unknown>;
 
-export interface PartyTracksConfig {
-  /** Path or full URL of the proxy route. Default: "/partytracks". */
+export interface RealtimeConfig {
+  /** Path or full URL of the proxy route. Default: "/realtime". */
   readonly prefix?: string;
   /** Added to the query string of each request. */
   readonly apiExtraParams?: string | URLSearchParams;
@@ -103,10 +103,10 @@ const duration = (
   fallback: Duration.Duration
 ) => (input === undefined ? fallback : Duration.fromInputUnsafe(input));
 
-export function resolveConfig(config: PartyTracksConfig = {}): ResolvedConfig {
+export function resolveConfig(config: RealtimeConfig = {}): ResolvedConfig {
   const { headers } = config;
   return {
-    prefix: config.prefix ?? "/partytracks",
+    prefix: config.prefix ?? "/realtime",
     apiExtraParams: new URLSearchParams(config.apiExtraParams),
     headers:
       headers === undefined

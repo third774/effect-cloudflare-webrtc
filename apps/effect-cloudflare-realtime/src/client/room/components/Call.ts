@@ -1,6 +1,7 @@
 import {
   ChatMessage,
   MediaStatus,
+  type NetworkQuality,
   Participant,
   PublishedTracks,
   noPublishedTracks,
@@ -11,8 +12,10 @@ import { Command, Component, Mount, Subscription, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Button, Input, Toggle } from "@effect/ui-kit"
 import { Effect, Layer, Queue, Schema, Stream } from "effect"
+import { DeviceSelect } from "../../components/DeviceSelect.ts"
 import { Icon } from "../../components/Icon.ts"
 import { LocalMedia, Media } from "../../media/Media.ts"
+import { initialNetworkState, isPoor, LinkSample, NetworkState, nextNetworkState } from "../../media/networkQuality.ts"
 import { PlayRemoteAudio, ShowLocalVideo, ShowRemoteVideo } from "../../media/mounts.ts"
 import { noSize, type Placement, placeTiles, Size } from "../layout.ts"
 import { type ConnectionEvent, RoomConnection } from "../RoomConnection.ts"
@@ -29,12 +32,18 @@ export const CallMessage = UiSchema.TaggedEnum({
   ReceivedChatMessage: { message: ChatMessage },
   LostConnection: {},
   PublishedLocalTracks: { tracks: PublishedTracks },
+  SampledLink: { sample: LinkSample },
+  ChangedMediaConnection: { connected: Schema.Boolean },
   ToggledMicrophone: { pressed: Schema.Boolean },
   ToggledCamera: { pressed: Schema.Boolean },
   ToggledScreenshare: { pressed: Schema.Boolean },
+  ClickedStopSharing: {},
   ToggledHand: { pressed: Schema.Boolean },
   ToggledChat: { pressed: Schema.Boolean },
   ToggledPeople: { pressed: Schema.Boolean },
+  ToggledSettings: { pressed: Schema.Boolean },
+  PickedMicrophone: { deviceId: Schema.String },
+  PickedCamera: { deviceId: Schema.String },
   ClickedClosePanel: {},
   ClickedMoreParticipants: {},
   ClickedLeave: {},
@@ -51,6 +60,8 @@ export const CallEvents = UiSchema.TaggedEnum({
   RequestedMicrophone: { enabled: Schema.Boolean },
   RequestedCamera: { enabled: Schema.Boolean },
   RequestedScreenshare: { enabled: Schema.Boolean },
+  PickedMicrophone: { deviceId: Schema.String },
+  PickedCamera: { deviceId: Schema.String },
   Left: {}
 })
 
@@ -157,8 +168,12 @@ const CallModel = Schema.Struct({
   chat: Schema.Array(ChatMessage),
   published: PublishedTracks,
   handRaised: Schema.Boolean,
+  // The quality of the tab's connection to the SFU, from its statistics.
+  network: NetworkState,
+  // False while the connection to the SFU is down.
+  mediaConnected: Schema.Boolean,
   // The side panel that is open, if any.
-  panel: Schema.Literals(["None", "Chat", "People"]),
+  panel: Schema.Literals(["None", "Chat", "People", "Settings"]),
   chatDraft: Schema.String,
   unreadChat: Schema.Number,
   copyNotice: Schema.Literals(["None", "Copied", "Failed"]),
@@ -208,12 +223,25 @@ type Tile = MediaTile | MoreTile
 const initials = (name: string) =>
   name.split(/\s+/).filter((part) => part !== "").slice(0, 2).map((part) => part[0]?.toUpperCase() ?? "").join("")
 
-const statusOf = (local: LocalMedia, handRaised: boolean): MediaStatus => ({
+// A connection to the SFU that is down is poor at once.
+const ownNetwork = (model: CallModel): NetworkQuality => model.mediaConnected ? model.network.quality : "Poor"
+
+const statusOf = (local: LocalMedia, model: CallModel): MediaStatus => ({
   audioEnabled: local.microphoneOn,
   videoEnabled: local.cameraOn,
   screensharing: local.screensharing,
-  handRaised
+  handRaised: model.handRaised,
+  network: ownNetwork(model)
 })
+
+// The SFU sessions of the participants that report a poor connection.
+const poorSenders = (participants: ReadonlyArray<Participant>): ReadonlySet<string> =>
+  new Set(
+    participants
+      .filter((participant) => participant.status.network === "Poor")
+      .flatMap((participant) => Object.values(participant.tracks))
+      .flatMap((track) => track === null ? [] : [track.sessionId])
+  )
 
 const px = (value: number) => `${value}px`
 
@@ -249,7 +277,34 @@ const moreTileView = CallDef.fragment((h, tile: MoreTile, placement: Placement) 
     )
 )
 
+// The tile of the tab's own screen share. A full-size picture of a shared
+// screen that shows this call has the call inside it again and again, so
+// the tile shows a small preview, to let the user see that the share works.
+const selfShareView = CallDef.fragment((h, tile: MediaTile, placement: Placement) =>
+  h.figure.key(tile.key)
+    .class("tile screen self-share")
+    .attr("aria-label", "Your screen share")
+    .style(placementStyle(placement))
+    .children(
+      h.div.class("self-share-preview").children(
+        h.video
+          .class("tile-video contain")
+          .attrs({ autoplay: "", playsinline: "", "aria-label": "Preview of your screen" })
+          .prop("muted", true)
+          .onMount(ShowLocalVideo({ source: "screen" }))
+      ),
+      h.div.class("self-share-text").children(
+        h.h2("You are sharing your screen"),
+        h.p("Everyone in the call sees your screen.")
+      ),
+      Button(h, { onPress: CallMessage.ClickedStopSharing() })
+        .class("button danger small")
+        .children("Stop sharing")
+    )
+)
+
 const mediaTileView = CallDef.fragment((h, tile: MediaTile, placement: Placement) => {
+  if (tile.kind === "screen" && tile.self) return selfShareView(h, tile, placement)
   const showVideo = tile.kind === "screen" || tile.status.videoEnabled
   const video = !showVideo
     ? null
@@ -277,6 +332,7 @@ const mediaTileView = CallDef.fragment((h, tile: MediaTile, placement: Placement
           h.span.class("badge muted").attr("title", "Muted").children(Icon(h, "microphoneOff")),
         tile.kind === "camera" && tile.status.handRaised &&
           h.span.class("badge hand").attr("title", "Hand raised").children(Icon(h, "hand")),
+        tile.kind === "camera" && tile.status.network === "Poor" && networkBadge(h, tile.self),
         !tile.connected && h.span.class("badge away").children("Reconnecting…"),
         h.span.class("tile-name").children(
           tile.kind === "screen" ? `${tile.name}'s screen` : tile.self ? `${tile.name} (you)` : tile.name
@@ -294,6 +350,13 @@ const stageTiles = CallDef.fragment((h, area: Size, tiles: ReadonlyArray<Tile>) 
       item.kind === "more" ? moreTileView(h, item, placement) : mediaTileView(h, item, placement)
     )
 )
+
+const networkBadge = CallDef.fragment((h, self: boolean) => {
+  const label = self ? "Your connection is poor" : "Poor connection"
+  return h.span.class("badge network").attrs({ title: label, role: "img", "aria-label": label }).children(
+    Icon(h, "networkPoor")
+  )
+})
 
 const panelHeader = CallDef.fragment((h, title: string, closeLabel: string) =>
   h.header.class("panel-header").children(
@@ -320,12 +383,35 @@ const peopleView = CallDef.fragment((h, people: ReadonlyArray<{ readonly partici
             participant.status.handRaised &&
               h.span.class("badge hand").attrs({ title: "Hand raised", role: "img", "aria-label": "Hand raised" })
                 .children(Icon(h, "hand")),
+            participant.status.network === "Poor" && networkBadge(h, self),
             !participant.status.audioEnabled &&
               h.span.class("badge muted").attrs({ title: "Muted", role: "img", "aria-label": "Muted" })
                 .children(Icon(h, "microphoneOff"))
           )
         )
       )
+    )
+  )
+)
+
+// The devices that the tab captures. A change applies at once: the other
+// participants get the new device's track without a new connection.
+const settingsView = CallDef.fragment((h, local: LocalMedia) =>
+  h.aside.class("panel settings").attr("aria-label", "Settings").children(
+    panelHeader(h, "Settings", "Close settings"),
+    h.div.class("settings-body").children(
+      DeviceSelect(h, {
+        label: "Microphone",
+        devices: local.microphones,
+        selected: local.microphoneId,
+        onPick: (deviceId) => CallMessage.PickedMicrophone({ deviceId })
+      }),
+      DeviceSelect(h, {
+        label: "Camera",
+        devices: local.cameras,
+        selected: local.cameraId,
+        onPick: (deviceId) => CallMessage.PickedCamera({ deviceId })
+      })
     )
   )
 )
@@ -390,6 +476,8 @@ export const CallNoDeps = CallDef.make({
     chat: [],
     published: noPublishedTracks,
     handRaised: false,
+    network: initialNetworkState,
+    mediaConnected: true,
     panel: "None",
     chatDraft: "",
     unreadChat: 0,
@@ -417,12 +505,19 @@ export const CallNoDeps = CallDef.make({
       }),
     LostConnection: ($) => $.evolve({ connection: "Reconnecting" }),
     PublishedLocalTracks: ($, { tracks }) => $.evolve({ published: tracks }),
+    SampledLink: ($, { sample }) =>
+      $.evolve({ network: (network) => nextNetworkState(network, isPoor(sample, poorSenders($.model.participants))) }),
+    ChangedMediaConnection: ($, { connected }) => $.evolve({ mediaConnected: connected }),
     ToggledMicrophone: ($, { pressed }) => $.emit(CallEvents.RequestedMicrophone({ enabled: pressed })),
     ToggledCamera: ($, { pressed }) => $.emit(CallEvents.RequestedCamera({ enabled: pressed })),
     ToggledScreenshare: ($, { pressed }) => $.emit(CallEvents.RequestedScreenshare({ enabled: pressed })),
+    ClickedStopSharing: ($) => $.emit(CallEvents.RequestedScreenshare({ enabled: false })),
     ToggledHand: ($, { pressed }) => $.evolve({ handRaised: pressed }),
     ToggledChat: ($, { pressed }) => $.evolve({ panel: pressed ? "Chat" : "None", unreadChat: 0 }),
     ToggledPeople: ($, { pressed }) => $.evolve({ panel: pressed ? "People" : "None" }),
+    ToggledSettings: ($, { pressed }) => $.evolve({ panel: pressed ? "Settings" : "None" }),
+    PickedMicrophone: ($, { deviceId }) => $.emit(CallEvents.PickedMicrophone({ deviceId })),
+    PickedCamera: ($, { deviceId }) => $.emit(CallEvents.PickedCamera({ deviceId })),
     ClickedClosePanel: ($) => $.evolve({ panel: "None" }),
     ClickedMoreParticipants: ($) => $.evolve({ panel: "People" }),
     ClickedLeave: ($) => $.emit(CallEvents.Left()),
@@ -456,11 +551,23 @@ export const CallNoDeps = CallDef.make({
     // While the call shows this status and these tracks, the room knows them.
     Subscription.make(
       "announce",
-      encodeAnnouncement({ tracks: model.published, status: statusOf(props.local, model.handRaised) }),
+      encodeAnnouncement({ tracks: model.published, status: statusOf(props.local, model) }),
       (announcement) =>
         Stream.fromEffect(
           Effect.flatMap(RoomConnection, (connection) => connection.announce(decodeAnnouncement(announcement)))
         ).pipe(Stream.drain)
+    ),
+    Subscription.make(
+      "link",
+      Stream.unwrap(Effect.map(Media, (media) => media.link)).pipe(
+        Stream.map((sample) => CallMessage.SampledLink({ sample }))
+      )
+    ),
+    Subscription.make(
+      "mediaConnected",
+      Stream.unwrap(Effect.map(Media, (media) => media.mediaConnected)).pipe(
+        Stream.map((connected) => CallMessage.ChangedMediaConnection({ connected }))
+      )
     ),
     Subscription.make(
       "speech",
@@ -474,7 +581,7 @@ export const CallNoDeps = CallDef.make({
   view: (h, model) => {
     const { local, name, roomId } = h.props
     const remote = others(model.participants, model.selfId)
-    const selfStatus = statusOf(local, model.handRaised)
+    const selfStatus = statusOf(local, model)
     const selfTile = (kind: MediaTile["kind"]): MediaTile => ({
       key: `self-${kind}`,
       kind,
@@ -556,6 +663,7 @@ export const CallNoDeps = CallDef.make({
       ),
       model.panel === "Chat" && chatView(h, model),
       model.panel === "People" && peopleView(h, people),
+      model.panel === "Settings" && settingsView(h, local),
       h.audio.class("audio-sink").attr("aria-hidden", "true").onMount(PlayRemoteAudio({ tracks: audioTracks })),
       local.error !== null && h.p.class("media-error").attr("role", "alert").children(local.error),
       h.footer.class("controls").attr("aria-label", "Call controls").children(
@@ -601,6 +709,13 @@ export const CallNoDeps = CallDef.make({
           className: model.panel === "Chat" ? "active" : "",
           onToggle: ({ pressed }) => CallMessage.ToggledChat({ pressed }),
           badge: model.unreadChat
+        }),
+        ControlToggle(h, {
+          pressed: model.panel === "Settings",
+          label: model.panel === "Settings" ? "Close settings" : "Open settings",
+          icon: "settings",
+          className: model.panel === "Settings" ? "active" : "",
+          onToggle: ({ pressed }) => CallMessage.ToggledSettings({ pressed })
         }),
         Button(h, { onPress: CallMessage.ClickedLeave() })
           .class("control leave")

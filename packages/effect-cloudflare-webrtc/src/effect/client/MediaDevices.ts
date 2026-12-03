@@ -119,7 +119,7 @@ export class MediaDevices extends Context.Service<
     /** Each time the page becomes visible. */
     readonly pageVisible: Stream.Stream<void>;
   }
->()("partytracks/MediaDevices") {
+>()("effect-cloudflare-webrtc/MediaDevices") {
   static layerBackend = (
     backend: MediaDevicesBackend
   ): Layer.Layer<MediaDevices> => Layer.effect(MediaDevices, make(backend));

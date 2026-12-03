@@ -26,7 +26,7 @@ import {
 
 import type * as Duration from "effect/Duration";
 
-import type { PartyTracksConfig } from "./Config";
+import type { RealtimeConfig } from "./Config";
 import type { ApiError } from "./Errors";
 
 /** One entry of the API history. Useful for logs and for debugging. */
@@ -44,8 +44,8 @@ export type ApiHistoryEntry =
       readonly body: unknown;
     };
 
-/** The header that carries the session token to the partytracks server route. */
-export const sessionTokenHeader = "x-partytracks-session-token";
+/** The header that carries the session token to `routeRealtimeRequest`. */
+export const sessionTokenHeader = "x-realtime-session-token";
 
 /** Identifies a session in a request. */
 export interface SessionAuth {
@@ -66,8 +66,8 @@ export interface UpdateTrackRequest extends PullTrackRequest {
 }
 
 /**
- * Typed requests to the partytracks server route, which forwards them to the
- * Realtime SFU API.
+ * Typed requests to the server route (`routeRealtimeRequest`), which
+ * forwards them to the Realtime SFU API.
  */
 export class RealtimeApi extends Context.Service<
   RealtimeApi,
@@ -113,10 +113,10 @@ export class RealtimeApi extends Context.Service<
     /** Each request and response when it occurs. */
     readonly events: Stream.Stream<ApiHistoryEntry>;
   }
->()("partytracks/RealtimeApi") {
+>()("effect-cloudflare-webrtc/RealtimeApi") {
   /** Needs an `HttpClient`. Use `redirect: "manual"` in a browser. */
   static layer = (
-    config?: PartyTracksConfig
+    config?: RealtimeConfig
   ): Layer.Layer<RealtimeApi, never, HttpClient.HttpClient> =>
     Layer.effect(RealtimeApi, make(config));
 }
@@ -132,7 +132,7 @@ const pullTrackBody = (track: PullTrackRequest) => ({
     : { simulcast: { preferredRid: track.preferredRid } })
 });
 
-const make = (config?: PartyTracksConfig) =>
+const make = (config?: RealtimeConfig) =>
   Effect.gen(function* () {
     const resolved = resolveConfig(config);
     const client = yield* HttpClient.HttpClient;

@@ -83,6 +83,15 @@ code {
   background: var(--surface-2);
 }
 
+.button.danger {
+  background: var(--danger);
+  color: #fff;
+}
+
+.button.danger:hover:not(:disabled) {
+  background: #f2555a;
+}
+
 .button.small {
   padding: 0.45em 0.9em;
   font-size: 0.875rem;
@@ -501,6 +510,10 @@ code {
   font-size: 0.75rem;
 }
 
+.badge.network {
+  color: #ffb066;
+}
+
 .tile.away .tile-video,
 .tile.away .avatar {
   opacity: 0.4;
@@ -584,6 +597,38 @@ code {
   place-items: center;
 }
 
+/* The tab's own screen share: a small preview, never the full stage. */
+
+.tile.self-share {
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  align-content: center;
+  justify-items: center;
+  gap: 0.75rem;
+  padding: 1rem;
+  text-align: center;
+}
+
+.self-share-preview {
+  position: relative;
+  width: min(20rem, 70%);
+  aspect-ratio: 16 / 9;
+  border-radius: calc(var(--radius) / 2);
+  overflow: hidden;
+  background: #000;
+}
+
+.self-share-text h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.1rem;
+}
+
+.self-share-text p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
 /* Side panels */
 
 .panel {
@@ -645,6 +690,20 @@ code {
 .person.away .avatar,
 .person.away .person-name {
   opacity: 0.5;
+}
+
+/* Settings */
+
+.settings {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.settings-body {
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+  padding: 1rem;
+  overflow-y: auto;
 }
 
 /* Chat */

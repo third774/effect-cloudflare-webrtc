@@ -1,5 +1,5 @@
 // The page of the live tests (checkpoint A). It runs the Effect API of
-// partytracks against a real Realtime SFU app, through the server of
+// effect-cloudflare-webrtc against a real Realtime SFU app, through the server of
 // `run.ts`. The runner calls the functions of `window.live`.
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -11,7 +11,7 @@ import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import {
-  PartyTracks,
+  Realtime,
   PeerConnections,
   RealtimeApi
 } from "../src/effect/client/index";
@@ -24,12 +24,12 @@ import type {
 } from "../src/effect/client/index";
 import type { LiveApi, PlannedFailure } from "./api";
 
-const config = { prefix: "/partytracks" };
+const config = { prefix: "/realtime" };
 
 // The real peer connections, so that the runner can end one.
 const peerConnections: RTCPeerConnection[] = [];
 
-const layer = PartyTracks.layer(config).pipe(
+const layer = Realtime.layer(config).pipe(
   Layer.provide(
     Layer.succeed(
       PeerConnections,
@@ -130,7 +130,7 @@ const pulls = new Map<
 
 async function receivedBytes(track: MediaStreamTrack): Promise<number> {
   const state = await runtime.runPromise(
-    Effect.flatMap(PartyTracks, (partyTracks) => partyTracks.session.get)
+    Effect.flatMap(Realtime, (realtime) => realtime.session.get)
   );
   if (state._tag !== "Open") return 0;
   const receiver = state.peerConnection
@@ -162,10 +162,10 @@ const live: LiveApi = {
   publish: (trackName: string) =>
     runtime.runPromise(
       Effect.gen(function* () {
-        const partyTracks = yield* PartyTracks;
+        const realtime = yield* Realtime;
         const scope = yield* Scope.make();
         publishScopes.set(trackName, scope);
-        const pushed = yield* partyTracks
+        const pushed = yield* realtime
           .push(Stream.make(canvasTrack()), { trackName })
           .pipe(Scope.provide(scope));
         pushes.set(trackName, pushed);
@@ -233,11 +233,11 @@ const live: LiveApi = {
   subscribe: (name: string, metadata: TrackMetadata) =>
     runtime.runPromise(
       Effect.gen(function* () {
-        const partyTracks = yield* PartyTracks;
+        const realtime = yield* Realtime;
         const scope = yield* Scope.make();
         const queue = yield* Queue.unbounded<TrackMetadata>();
         yield* Queue.offer(queue, metadata);
-        const pulled = yield* partyTracks
+        const pulled = yield* realtime
           .pull(Stream.fromQueue(queue))
           .pipe(Scope.provide(scope));
         const tracks: MediaStreamTrack[] = [];
@@ -321,10 +321,19 @@ const live: LiveApi = {
         );
   },
 
+  stats: (interval: number) =>
+    runtime.runPromise(
+      Effect.flatMap(Realtime, (realtime) =>
+        realtime
+          .stats({ interval: `${interval} millis` })
+          .pipe(Stream.runHead, Effect.flatMap(Effect.fromOption))
+      )
+    ),
+
   session: () =>
     runtime.runPromise(
       Effect.map(
-        Effect.flatMap(PartyTracks, (partyTracks) => partyTracks.session.get),
+        Effect.flatMap(Realtime, (realtime) => realtime.session.get),
         (state) => ({
           tag: state._tag,
           sessionId: state._tag === "Open" ? state.sessionId : undefined,
@@ -347,9 +356,7 @@ const live: LiveApi = {
   },
 
   history: (): Promise<ReadonlyArray<ApiHistoryEntry>> =>
-    runtime.runPromise(
-      Effect.flatMap(PartyTracks, (partyTracks) => partyTracks.history)
-    )
+    runtime.runPromise(Effect.flatMap(Realtime, (realtime) => realtime.history))
 };
 
 window.live = live;

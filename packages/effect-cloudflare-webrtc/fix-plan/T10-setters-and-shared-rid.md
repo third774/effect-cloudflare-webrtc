@@ -6,7 +6,7 @@
 
 ## Files you own
 
-- `src/effect/client/PartyTracks.ts`
+- `src/effect/client/Realtime.ts`
 - `src/effect/client/internal/Session.ts` (the pull `RcMap`, `pullInputs`,
   `ActiveSession.pull`)
 - `src/tests/Push.test.ts`, `src/tests/Pull.test.ts`
@@ -54,7 +54,7 @@ of the other handles are not sent.
 Required:
 
 - The preferred RID belongs to the track (key: `sessionId` and `trackName`
-  of the metadata) for one `PartyTracks` instance. The last
+  of the metadata) for one `Realtime` instance. The last
   `setPreferredRid` call of any handle of that track sets it. A pull with a
   `preferredRid` option sets it when it starts (if it is the first handle,
   or decide and document a rule).
@@ -68,7 +68,7 @@ Required:
 ## Item 3: latest wins for the internal streams
 
 Change the internal `SubscriptionRef.changes(...)` uses in
-`PartyTracks.ts` (`openSession`, `tracks`, `targets`) to the latest-wins
+`Realtime.ts` (`openSession`, `tracks`, `targets`) to the latest-wins
 helper of T07, where an intermediate value has no use. Confirm with the
 tests that nothing needs each value.
 

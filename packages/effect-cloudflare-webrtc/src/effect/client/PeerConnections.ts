@@ -13,7 +13,7 @@ export class PeerConnections extends Context.Service<
       configuration: RTCConfiguration
     ) => Effect.Effect<RTCPeerConnection, never, Scope.Scope>;
   }
->()("partytracks/PeerConnections") {
+>()("effect-cloudflare-webrtc/PeerConnections") {
   /** Uses the `RTCPeerConnection` of the browser. */
   static layerBrowser: Layer.Layer<PeerConnections> = Layer.succeed(
     PeerConnections,

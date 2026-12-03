@@ -1,13 +1,13 @@
 /** The request header that carries the session token. */
-export const sessionTokenHeader = "x-partytracks-session-token";
+export const sessionTokenHeader = "x-realtime-session-token";
 
 /** The `errorCode` of the response when the session token is not valid. */
-export const sessionTokenInvalidCode = "partytracks_session_token_invalid";
+export const sessionTokenInvalidCode = "realtime_session_token_invalid";
 
 /** The `errorCode` of the response when the path can escape its session. */
-export const invalidPathCode = "partytracks_invalid_path";
+export const invalidPathCode = "realtime_invalid_path";
 
-export interface RoutePartyTracksRequestOptions {
+export interface RouteRealtimeRequestOptions {
   /**
    * Cloudflare Realtime SFU App ID. Get it here:
    * https://dash.cloudflare.com/?to=/:account/realtime/sfu/create
@@ -19,8 +19,8 @@ export interface RoutePartyTracksRequestOptions {
   request: Request;
   /**
    * The part of the path that is replaced. For a proxy route
-   * `/api/partytracks/*`, the value is "/api/partytracks".
-   * Default: "/partytracks".
+   * `/api/realtime/*`, the value is "/api/realtime".
+   * Default: "/realtime".
    */
   prefix?: string;
   /** Default: "https://rtc.live.cloudflare.com/v1". */
@@ -177,12 +177,12 @@ export function pathEscapesSession(path: string): boolean {
 }
 
 /**
- * Sends a request of the partytracks client to the Realtime SFU API, with
- * the app token that only the server has.
+ * Sends a request of the client to the Realtime SFU API, with the app token
+ * that only the server has.
  *
  * ```ts
- * app.all("/partytracks/*", (c) =>
- *   routePartyTracksRequest({
+ * app.all("/realtime/*", (c) =>
+ *   routeRealtimeRequest({
  *     appId: env.REALTIME_SFU_APP_ID,
  *     token: env.REALTIME_SFU_APP_TOKEN,
  *     request: c.req.raw
@@ -190,14 +190,14 @@ export function pathEscapesSession(path: string): boolean {
  * );
  * ```
  */
-export async function routePartyTracksRequest(
-  options: RoutePartyTracksRequestOptions
+export async function routeRealtimeRequest(
+  options: RouteRealtimeRequestOptions
 ): Promise<Response> {
   const {
     appId,
     token,
     request,
-    prefix = "/partytracks",
+    prefix = "/realtime",
     realtimeApiBaseUrl = "https://rtc.live.cloudflare.com/v1",
     lockSessionToInitiator = true,
     sessionTokenSecret = token,
@@ -297,7 +297,7 @@ export async function routePartyTracksRequest(
   const [, sessionId] = /^\/sessions\/([^/]+)(?:\/|$)/.exec(path) ?? [];
   if (sessionId === undefined) {
     return json(403, {
-      errorCode: "partytracks_route_not_permitted",
+      errorCode: "realtime_route_not_permitted",
       errorDescription:
         "With lockSessionToInitiator, only session requests are permitted."
     });

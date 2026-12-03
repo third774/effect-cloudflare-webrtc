@@ -100,12 +100,12 @@ Safari assumption of spike S-1 is examined with real use.
 
 ### Part 3: plain API, server, release
 
-| Phase | Name                   | Size | Contents                                                                                                                                                                                        | Behaviors and bugs                       |
-| ----- | ---------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| 15    | Plain client           | M    | The internal runtime. `Readable` with `Symbol.observable`. `writable`. `createPartyTracks`, `push`, `pull`, handles. `getMic`, `getCamera`, `getScreenshare`, `createAudioSink`. `setLogLevel`. | LOG-01, LOG-02, Q-03, Q-15, Q-19         |
-| 16    | React hooks            | S    | `useReadable`, `usePushedTrack`, `usePulledTrack`. A test for React Strict Mode.                                                                                                                | REACT-01 to REACT-03, Q-04               |
-| 17    | Server                 | M    | `routePartyTracksRequest` with a header allowlist, body forwarding, the session token in the response body, the signing secret option, the lock on by default.                                  | SRV-01 to SRV-06, BUG-31 to BUG-33, Q-16 |
-| 18    | Fixtures and documents | M    | `fixtures/partytracks` and `fixtures/video-echo` on the plain API. The live SFU tests of checkpoint A on the plain API. README. Migration guide. Bundle size report.                            | All                                      |
+| Phase | Name                   | Size | Contents                                                                                                                                                                                     | Behaviors and bugs                       |
+| ----- | ---------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| 15    | Plain client           | M    | The internal runtime. `Readable` with `Symbol.observable`. `writable`. `createRealtime`, `push`, `pull`, handles. `getMic`, `getCamera`, `getScreenshare`, `createAudioSink`. `setLogLevel`. | LOG-01, LOG-02, Q-03, Q-15, Q-19         |
+| 16    | React hooks            | S    | `useReadable`, `usePushedTrack`, `usePulledTrack`. A test for React Strict Mode.                                                                                                             | REACT-01 to REACT-03, Q-04               |
+| 17    | Server                 | M    | `routeRealtimeRequest` with a header allowlist, body forwarding, the session token in the response body, the signing secret option, the lock on by default.                                  | SRV-01 to SRV-06, BUG-31 to BUG-33, Q-16 |
+| 18    | Fixtures and documents | M    | `fixtures/partytracks` and `fixtures/video-echo` on the plain API. The live SFU tests of checkpoint A on the plain API. README. Migration guide. Bundle size report.                         | All                                      |
 
 **Checkpoint C: your approval.** You use the fixtures and read the README.
 After your approval, the last step replaces the package:
@@ -267,7 +267,7 @@ prompt opens from the click.
 **A limit of the test environment.** In headless Chromium with a fake audio
 device, `getUserMedia` for audio sometimes does not settle while an
 `AudioContext` with a `MediaStreamDestination` exists. A page with no
-partytracks code shows the same. For this reason the microphone of
+code of this package shows the same. For this reason the microphone of
 `fixtures/video-echo-next` stayed on the fallback track in my run. Examine
 the microphone with a real browser.
 
@@ -314,7 +314,7 @@ false` is in the console.
 WebKit, and Firefox. It is not part of `npm run check`, because it needs the
 Playwright browsers. Result on 2026-12-02: all tests pass in Chromium and
 WebKit. The Firefox of Playwright cannot start an `AudioContext` on this
-computer (also with no partytracks code), so FB-02, FB-03, and FB-04 are
+computer (also with no code of this package), so FB-02, FB-03, and FB-04 are
 skipped there.
 
 How to run:

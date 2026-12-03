@@ -5,7 +5,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
-import { PartyTracks } from "../effect/client/PartyTracks";
+import { Realtime } from "../effect/client/Realtime";
 import { fromSubscriptionRef } from "../effect/client/Subscribable";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
 import { makeTestEnvironment, waitForTag } from "./helpers";
@@ -74,8 +74,8 @@ describe("Subscribable", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const partyTracks = yield* PartyTracks;
-        const pushed = yield* partyTracks.push(
+        const realtime = yield* Realtime;
+        const pushed = yield* realtime.push(
           Stream.make(new FakeMediaStreamTrack("audio")),
           { trackName: "mic" }
         );

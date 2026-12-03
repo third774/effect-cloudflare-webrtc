@@ -1,12 +1,12 @@
 import { browserSourcesRuntime, makeSources } from "./sources";
 
-export { createPartyTracks } from "./PartyTracks";
+export { createRealtime } from "./Realtime";
 export type {
-  PartyTracks,
-  PartyTracksOptions,
+  Realtime,
+  RealtimeOptions,
   PulledTrack,
   PushedTrack
-} from "./PartyTracks";
+} from "./Realtime";
 export { writable } from "./Readable";
 export type { InteropObservable, Readable, Writable } from "./Readable";
 export { setLogLevel } from "./logging";

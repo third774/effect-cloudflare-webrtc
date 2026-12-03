@@ -1,4 +1,4 @@
-export { PartyTracks, pullStream, pushStream } from "./PartyTracks";
+export { Realtime, pullStream, pushStream } from "./Realtime";
 export type {
   PulledTrack,
   PullOptions,
@@ -8,13 +8,23 @@ export type {
   PushState,
   SessionState,
   TransceiverEvent
-} from "./PartyTracks";
+} from "./Realtime";
+export type {
+  ConnectionStats,
+  QualityLimitationReason,
+  ReceivedTrackStats,
+  RemoteReceptionStats,
+  SentStreamStats,
+  SentTrackStats,
+  StatsOptions,
+  TransportStats
+} from "./ConnectionStats";
 export { RealtimeApi, sessionTokenHeader } from "./RealtimeApi";
 export type { ApiHistoryEntry, SessionAuth } from "./RealtimeApi";
 export { PeerConnections } from "./PeerConnections";
 export { TrackMetadata } from "./TrackMetadata";
 export { defaultRetrySchedule } from "./Config";
-export type { PartyTracksConfig, RetrySchedule } from "./Config";
+export type { RealtimeConfig, RetrySchedule } from "./Config";
 export type { Subscribable } from "./Subscribable";
 export { devices, MediaDevices } from "./MediaDevices";
 export type {

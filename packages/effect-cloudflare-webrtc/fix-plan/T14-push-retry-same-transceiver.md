@@ -8,7 +8,7 @@
 ## Files you own
 
 - `src/effect/client/internal/Negotiator.ts` (the push resolver, `PushInput`)
-- `src/effect/client/PartyTracks.ts` (only `publishOnce` and the
+- `src/effect/client/Realtime.ts` (only `publishOnce` and the
   `Retrying` state of a push)
 - `src/tests/Negotiation.test.ts`, `src/tests/Push.test.ts`
 - `src/tests/fakes/FakeWebRtc.ts` (add only)
@@ -18,7 +18,7 @@
 - 02: `#### BUG-57`. Then the T13 result below.
 - `src/effect/client/internal/Negotiator.ts`: `pushResolver`, `recover`,
   `acquireRequest` (T09), the close resolver (the parked transceiver).
-- `src/effect/client/PartyTracks.ts`: `publishOnce`, `publishOn` (the
+- `src/effect/client/Realtime.ts`: `publishOnce`, `publishOn` (the
   `Retrying` state and `resolved.trackRetry`).
 - `live/run.ts`: the scenario "BUG-57 a failed push".
 
