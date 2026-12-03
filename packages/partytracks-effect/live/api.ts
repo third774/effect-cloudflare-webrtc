@@ -6,7 +6,7 @@ interface Metadata {
   readonly location: "remote";
 }
 
-type HistoryEntry =
+export type HistoryEntry =
   | {
       readonly type: "request";
       readonly method: string;
@@ -20,12 +20,31 @@ type HistoryEntry =
       readonly body: unknown;
     };
 
+/** A response that the page gives to one request, in place of the server. */
+export interface PlannedFailure {
+  /** Part of the request URL, for example "tracks/new". */
+  readonly path: string;
+  readonly status: number;
+  readonly body: unknown;
+}
+
 export interface LiveApi {
   readonly log: string[];
   readonly publishedMetadata: Metadata[];
   /** Pushes a canvas track. The metadata arrives in `publishedMetadata`. */
   publish(trackName: string): Promise<void>;
   unpublish(trackName: string): Promise<void>;
+  /** Closes the tracks in the same turn of the event loop, so that they batch. */
+  unpublishMany(trackNames: ReadonlyArray<string>): Promise<void>;
+  /** The state of the push with this track name. */
+  pushState(
+    trackName: string
+  ): Promise<{ tag: string; error: unknown } | undefined>;
+  /**
+   * The next request whose URL contains `path` gets this response from the
+   * page. The request does not go to the server.
+   */
+  failNext(failure: PlannedFailure): void;
   /** Pulls a track into a video element. `update` gives it new metadata. */
   subscribe(name: string, metadata: Metadata): Promise<void>;
   update(name: string, metadata: Metadata): Promise<boolean>;

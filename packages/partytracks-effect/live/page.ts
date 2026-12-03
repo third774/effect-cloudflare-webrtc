@@ -19,9 +19,10 @@ import {
 import type {
   ApiHistoryEntry,
   PulledTrack,
+  PushedTrack,
   TrackMetadata
 } from "../src/effect/client/index";
-import type { LiveApi } from "./api";
+import type { LiveApi, PlannedFailure } from "./api";
 
 const config = { prefix: "/partytracks" };
 
@@ -59,6 +60,37 @@ const note = (message: string) => {
   log.push(`${(performance.now() / 1000).toFixed(2)}s ${message}`);
 };
 
+// Responses that the page gives in place of the server, one for each entry.
+const plannedFailures: PlannedFailure[] = [];
+const originalFetch = globalThis.fetch.bind(globalThis);
+
+const requestUrl = (input: RequestInfo | URL) =>
+  typeof input === "string"
+    ? input
+    : input instanceof URL
+      ? input.href
+      : input.url;
+
+const requestMethod = (input: RequestInfo | URL, init?: RequestInit) =>
+  init?.method ??
+  (typeof input === "string" || input instanceof URL ? "GET" : input.method);
+
+globalThis.fetch = async (input, init) => {
+  const url = requestUrl(input);
+  const method = requestMethod(input, init);
+  const index = plannedFailures.findIndex((failure) =>
+    url.includes(failure.path)
+  );
+  const failure =
+    index === -1 ? undefined : plannedFailures.splice(index, 1)[0];
+  if (failure === undefined) return originalFetch(input, init);
+  note(`fetch ${method} ${url}: the page answers ${failure.status}`);
+  return new Response(JSON.stringify(failure.body), {
+    status: failure.status,
+    headers: { "content-type": "application/json" }
+  });
+};
+
 /** A video track that changes each frame, so that it always sends data. */
 function canvasTrack(): MediaStreamTrack {
   const canvas = document.createElement("canvas");
@@ -79,7 +111,11 @@ function canvasTrack(): MediaStreamTrack {
   return track;
 }
 
+/** A value that the page can send to the runner. */
+const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+
 const publishedMetadata: TrackMetadata[] = [];
+const pushes = new Map<string, PushedTrack<never>>();
 const publishScopes = new Map<string, Scope.Closeable>();
 
 const pulls = new Map<
@@ -132,6 +168,7 @@ const live: LiveApi = {
         const pushed = yield* partyTracks
           .push(Stream.make(canvasTrack()), { trackName })
           .pipe(Scope.provide(scope));
+        pushes.set(trackName, pushed);
         yield* pushed.state.changes.pipe(
           Stream.runForEach((state) =>
             Effect.sync(() => {
@@ -157,6 +194,39 @@ const live: LiveApi = {
     return scope === undefined
       ? Promise.resolve()
       : runtime.runPromise(Scope.close(scope, Exit.void));
+  },
+
+  unpublishMany: (trackNames: ReadonlyArray<string>) =>
+    runtime.runPromise(
+      Effect.forEach(
+        trackNames,
+        (trackName) => {
+          const scope = publishScopes.get(trackName);
+          return scope === undefined
+            ? Effect.void
+            : Scope.close(scope, Exit.void);
+        },
+        { discard: true }
+      )
+    ),
+
+  pushState: (trackName: string) => {
+    const pushed = pushes.get(trackName);
+    return pushed === undefined
+      ? Promise.resolve(undefined)
+      : runtime.runPromise(
+          Effect.map(pushed.state.get, (state) => ({
+            tag: state._tag,
+            error:
+              state._tag === "Retrying" || state._tag === "Failed"
+                ? plain(state.error)
+                : undefined
+          }))
+        );
+  },
+
+  failNext: (failure: PlannedFailure) => {
+    plannedFailures.push(failure);
   },
 
   /** Pulls a track into a video element. `update` gives it new metadata. */
@@ -231,7 +301,7 @@ const live: LiveApi = {
             tag: state._tag,
             error:
               state._tag === "Retrying" || state._tag === "Failed"
-                ? JSON.parse(JSON.stringify(state.error))
+                ? plain(state.error)
                 : undefined
           }))
         );
