@@ -202,6 +202,42 @@ After a change to the Worker code, restart `pnpm dev`. The cluster's
 initializer can be set only once per isolate, so a hot reload of the Worker
 fails with "the Durable Object initializer is already set".
 
+### Traces
+
+In dev mode, the browser, the Worker and the room's Durable Object send
+their Effect spans to a local [Jaeger](https://www.jaegertracing.io/). Start
+it with Docker, from the repository root, next to `pnpm dev`:
+
+```sh
+pnpm traces       # Jaeger: OTLP on port 4318, UI at http://localhost:16686
+```
+
+The browser sends its spans through the `/otlp` proxy of the Vite server
+(`vite.config.ts`), and the Worker sends them to port 4318 directly
+(`src/worker/Tracing.ts`). Trace context goes from the browser to the
+room in these ways:
+
+- HTTP requests, such as the partytracks calls, have a `traceparent` header.
+- A browser cannot set headers on a WebSocket request, so the socket sends
+  its `traceparent` in the query string. The Worker moves it to the header
+  and gives the room's object its own span as the parent.
+- Each `Announced` and `PostedChat` message has an optional `traceparent`
+  field.
+
+The cluster's entity handlers (`CloudflareCluster.handler`) start new traces,
+because `@effect/platform-cloudflare` does not use the trace context of the
+entity message.
+
+Each Worker and Durable Object invocation also has a
+[`cloudflare-effect-tracer`](https://www.npmjs.com/package/cloudflare-effect-tracer),
+so the Effect spans show in the Cloudflare traces as well: in Local Explorer
+at <http://localhost:5173/cdn-cgi/local/explorer>, and in Workers
+Observability after a deploy when traces are on.
+
+Without Jaeger, the app works as usual. The Vite server logs a proxy error
+for each export of the browser, and the Worker stops exporting for 60
+seconds after each failure.
+
 ## Deploy
 
 `cloudflare.config.ts` selects the account. Deploy from this folder and

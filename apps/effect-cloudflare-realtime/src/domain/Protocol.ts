@@ -77,10 +77,14 @@ export const ChatMessage = Schema.Struct({
 })
 export type ChatMessage = typeof ChatMessage.Type
 
+// The trace context of the browser span that sent a message, in the W3C
+// `traceparent` format, so that the room's spans join the browser's trace.
+const Traceparent = Schema.optionalKey(Schema.String)
+
 // Messages from a browser to its room.
 export const ClientMessage = Schema.TaggedUnion({
-  Announced: { tracks: PublishedTracks, status: MediaStatus },
-  PostedChat: { text: ChatText }
+  Announced: { tracks: PublishedTracks, status: MediaStatus, traceparent: Traceparent },
+  PostedChat: { text: ChatText, traceparent: Traceparent }
 })
 export type ClientMessage = typeof ClientMessage.Type
 export const ClientMessageJson = Schema.fromJsonString(ClientMessage)
@@ -109,6 +113,11 @@ export type RoomSummary = typeof RoomSummary.Type
 // header. A tab that reconnects also sends its participant id and resume
 // token there, so they do not show in request URLs and logs.
 export const socketProtocol = "effect-cloudflare-realtime"
+
+// A browser can't set headers on a WebSocket request, so a tab sends the
+// trace context of its socket in this query parameter, in the W3C
+// `traceparent` format.
+export const traceparentParam = "traceparent"
 
 export interface Resume {
   readonly participantId: string

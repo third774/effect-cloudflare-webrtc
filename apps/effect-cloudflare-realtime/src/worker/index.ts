@@ -1,4 +1,4 @@
-import { RoomId, RoomSummary } from "#domain/Protocol"
+import { RoomId, RoomSummary, traceparentParam } from "#domain/Protocol"
 import { CloudflareCluster } from "@effect/platform-cloudflare"
 import { env, exports } from "cloudflare:workers"
 import { Effect, Layer, Schema } from "effect"
@@ -6,6 +6,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { routePartyTracksRequest } from "partytracks-effect/server"
 import { initialize } from "./Application.ts"
 import { Room } from "./room/RoomEntity.ts"
+import { flushTraces, invocationContext, withTraceHeaders } from "./Tracing.ts"
 
 export { ClusterEntity } from "./RoomHost.ts"
 export {
@@ -42,13 +43,14 @@ const RoomSummaryRoute = HttpRouter.add(
 )
 
 // The room's WebSocket. The room's Durable Object accepts it, so the upgrade
-// response is passed through untouched.
+// response is passed through untouched. The request names this route's span
+// as the parent of the object's spans.
 const RoomSocketRoute = HttpRouter.add(
   "GET",
   "/api/rooms/:roomId/ws",
   Effect.gen(function*() {
     const { roomId } = yield* HttpRouter.schemaParams(RoomParams)
-    const request = yield* webRequest
+    const request = yield* Effect.flatMap(webRequest, withTraceHeaders)
     const room = exports.ClusterEntity.getByName(CloudflareCluster.encodeName(Room.type, roomId))
     const response = yield* Effect.promise(() => room.fetch(request))
     return HttpServerResponse.raw(response)
@@ -81,6 +83,23 @@ const App = Layer.mergeAll(RoomSummaryRoute, RoomSocketRoute, PartyTracksRoute)
 
 const { handler } = HttpRouter.toWebHandler(App, { disableLogger: true })
 
+// The HTTP server reads the parent span from the `traceparent` header. A
+// WebSocket request from a browser has it in the query string instead.
+const withSocketTraceHeader = (request: Request): Request => {
+  const traceparent = new URL(request.url).searchParams.get(traceparentParam)
+  if (traceparent === null || request.headers.has("traceparent")) return request
+  const headers = new Headers(request.headers)
+  headers.set("traceparent", traceparent)
+  return new Request(request, { headers })
+}
+
 export default {
-  fetch: async (request, env) => handler(request, await initialize(env))
+  fetch: async (request, env, ctx) => {
+    const context = await initialize(env)
+    try {
+      return await handler(withSocketTraceHeader(request), invocationContext(context))
+    } finally {
+      ctx.waitUntil(flushTraces(context))
+    }
+  }
 } satisfies ExportedHandler<Env>

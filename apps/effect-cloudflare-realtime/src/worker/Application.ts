@@ -3,6 +3,7 @@ import { exports } from "cloudflare:workers"
 import { type Context, Effect, Layer, ManagedRuntime } from "effect"
 import { Room } from "./room/RoomEntity.ts"
 import { PresenceChecks, RoomHandlers, type RoomResources, RoomHosts } from "./room/RoomHandlers.ts"
+import { TracingLive } from "./Tracing.ts"
 
 // The rooms whose Durable Objects run in this isolate. Each object instance
 // adds its room when it starts, so the room's handlers can reach its
@@ -38,7 +39,8 @@ const makeApplication = () =>
         workflowNamespace: exports.ClusterWorkflow,
         queueNamespace: exports.ClusterDurableQueue,
         singletonNamespace: exports.ClusterSingleton
-      }))
+      })),
+      Layer.provideMerge(TracingLive)
     )
   )
 

@@ -15,6 +15,7 @@ import type { RoomResources } from "./room/RoomHandlers.ts"
 import type { Sharding } from "effect/cluster"
 import { initialize, registerRoom } from "./Application.ts"
 import { Room } from "./room/RoomEntity.ts"
+import { flushTraces, invocationContext, remoteParent } from "./Tracing.ts"
 import {
   acceptSocket,
   closeSocket,
@@ -82,7 +83,13 @@ const connect = (host: Host, request: Request) =>
       webSocket: client,
       ...(offered ? { headers: { "Sec-WebSocket-Protocol": socketProtocol } } : {})
     })
-  })
+  }).pipe(
+    Effect.withSpan("RoomHost.connect", {
+      kind: "server",
+      parent: remoteParent(request.headers.get("traceparent")),
+      attributes: { "room.id": host.roomId }
+    })
+  )
 
 // Sends one message from a socket to the room. The participant comes from
 // the socket, never from the message. A message the room can't read is
@@ -106,7 +113,13 @@ const receive = (host: Host, socket: WebSocket, data: string | ArrayBuffer) =>
         room.PostChat({ seq, connectionId, participantId, messageId: crypto.randomUUID(), text, at }, {
           discard: true
         })
-    })
+    }).pipe(
+      Effect.withSpan(`RoomHost.receive ${message._tag}`, {
+        kind: "consumer",
+        parent: remoteParent(message.traceparent),
+        attributes: { "room.id": host.roomId, "room.participant.id": participantId }
+      })
+    )
   }).pipe(
     Effect.catchTag("SchemaError", (error) => Effect.logWarning("Dropped an invalid message", error.message)),
     Effect.catch((error) => Effect.logError("Could not send a message to the room", error))
@@ -122,7 +135,13 @@ const disconnect = (host: Host, socket: WebSocket, code: number) =>
     const seq = host.sequence()
     const room = (yield* Room.client)(host.roomId)
     yield* room.Close({ seq, connectionId, participantId, code, at }, { discard: true })
-  }).pipe(Effect.catch((error) => Effect.logError("Could not tell the room that a socket closed", error)))
+  }).pipe(
+    Effect.catch((error) => Effect.logError("Could not tell the room that a socket closed", error)),
+    Effect.withSpan("RoomHost.disconnect", {
+      kind: "server",
+      attributes: { "room.id": host.roomId, "websocket.close.code": code }
+    })
+  )
 
 // The Durable Object class of every cluster entity. It runs the cluster's
 // entity program and forwards the cluster's calls to it, like the
@@ -160,8 +179,13 @@ export class ClusterEntity extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(() => this.#program)
   }
 
-  #entity<A>(f: (program: CloudflareDurableObjectPrograms.ClusterEntityProgram) => Effect.Effect<A>): Promise<A> {
-    return this.#program.then((program) => Effect.runPromise(f(program)))
+  async #entity<A>(f: (program: CloudflareDurableObjectPrograms.ClusterEntityProgram) => Effect.Effect<A>): Promise<A> {
+    const program = await this.#program
+    try {
+      return await Effect.runPromise(f(program))
+    } finally {
+      this.ctx.waitUntil(initialize(this.env).then(flushTraces))
+    }
   }
 
   async #room<A>(
@@ -171,7 +195,11 @@ export class ClusterEntity extends DurableObject<Env> {
     if (this.#host === undefined) return otherwise
     const host = this.#host
     const context: Context.Context<Sharding.Sharding> = await initialize(this.env)
-    return Effect.runPromise(Effect.provideContext(f(host), context))
+    try {
+      return await Effect.runPromise(Effect.provideContext(f(host), invocationContext(context)))
+    } finally {
+      this.ctx.waitUntil(flushTraces(context))
+    }
   }
 
   override alarm(): Promise<void> {

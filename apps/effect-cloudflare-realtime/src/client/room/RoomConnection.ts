@@ -12,9 +12,11 @@ import {
   type RoomId,
   ServerMessage,
   ServerMessageJson,
-  socketProtocol
+  socketProtocol,
+  traceparentParam
 } from "#domain/Protocol"
-import { Cause, Context, Data, Effect, Layer, Option, Queue, Schedule, Schema, Stream } from "effect"
+import { Cause, Clock, Context, Data, Effect, Exit, Layer, Option, Queue, Schedule, Schema, Stream } from "effect"
+import { HttpTraceContext } from "effect/http"
 
 export const ConnectionEvent = Schema.TaggedUnion({
   Connecting: {},
@@ -37,12 +39,22 @@ const decodeServerMessage = Schema.decodeUnknownOption(ServerMessageJson)
 // long, and opens a new one.
 const silenceLimitMillis = heartbeatIntervalMillis * 2.5
 
-const socketUrl = (roomId: RoomId, name: string) => {
+const socketUrl = (roomId: RoomId, name: string, traceparent: string | undefined) => {
   const url = new URL(`/api/rooms/${roomId}/ws`, window.location.href)
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
   url.searchParams.set("name", name)
+  if (traceparent !== undefined) url.searchParams.set(traceparentParam, traceparent)
   return url.toString()
 }
+
+// The trace context of the current span, so that the room's spans join its
+// trace.
+const currentTraceparent = Effect.currentSpan.pipe(
+  Effect.map((span) => HttpTraceContext.toHeaders(span).traceparent),
+  Effect.orElseSucceed(() => undefined)
+)
+
+const traced = (traceparent: string | undefined) => traceparent === undefined ? {} : { traceparent }
 
 // The tab keeps its resume token in memory only, so a new tab or a reload
 // joins as a new participant.
@@ -63,13 +75,27 @@ export class RoomConnection extends Context.Service<RoomConnection, {
     let announcement: Announcement | null = null
 
     const sendNow = (message: ClientMessage) => {
-      if (socket !== null && socket.readyState === WebSocket.OPEN) {
-        socket.send(encodeClientMessage(message))
-      }
+      if (socket === null || socket.readyState !== WebSocket.OPEN) return false
+      socket.send(encodeClientMessage(message))
+      return true
     }
 
-    const session = (url: string, resume: { current: Resume | null }) =>
+    const send = (message: ClientMessage) => Effect.annotateCurrentSpan("websocket.sent", sendNow(message))
+
+    const session = (roomId: RoomId, name: string, resume: { current: Resume | null }) =>
       Stream.callback<ConnectionEvent, SocketClosed>(Effect.fnUntraced(function*(queue) {
+        // The span from a new socket to its `open` event. The room's spans
+        // for the socket are its children.
+        const clock = yield* Clock.Clock
+        const opening = yield* Effect.makeSpan("RoomConnection.open", {
+          kind: "client",
+          attributes: { "room.id": roomId, "room.resume": resume.current !== null }
+        })
+        const endOpening = (exit: Exit.Exit<unknown, unknown>) => {
+          if (opening.status._tag === "Started") opening.end(clock.currentTimeNanosUnsafe(), exit)
+        }
+        yield* Effect.addFinalizer(() => Effect.sync(() => endOpening(Exit.interrupt())))
+        const url = socketUrl(roomId, name, HttpTraceContext.toHeaders(opening).traceparent)
         const ws = yield* Effect.acquireRelease(
           Effect.sync(() => new WebSocket(url, protocols(resume.current))),
           (ws) =>
@@ -96,6 +122,7 @@ export class RoomConnection extends Context.Service<RoomConnection, {
         ws.addEventListener("open", () => {
           socket = ws
           lastHeardAt = Date.now()
+          endOpening(Exit.void)
           if (announcement !== null) sendNow(ClientMessage.cases.Announced.make(announcement))
         })
         ws.addEventListener("message", (event) => {
@@ -115,6 +142,8 @@ export class RoomConnection extends Context.Service<RoomConnection, {
           if (!active) return
           // The room removed the participant, so the next socket joins anew.
           if (event.code === closeCodes.removed) resume.current = null
+          opening.attribute("websocket.close.code", event.code)
+          endOpening(Exit.fail(new SocketClosed()))
           closed()
         })
         // Also ends a socket that hangs while it connects.
@@ -132,9 +161,9 @@ export class RoomConnection extends Context.Service<RoomConnection, {
         )
       }))
 
-    const attempt = (url: string, resume: { current: Resume | null }) =>
+    const attempt = (roomId: RoomId, name: string, resume: { current: Resume | null }) =>
       Stream.make(ConnectionEvent.cases.Connecting.make({})).pipe(
-        Stream.concat(session(url, resume)),
+        Stream.concat(session(roomId, name, resume)),
         Stream.catch(() => Stream.make(ConnectionEvent.cases.Disconnected.make({})))
       )
 
@@ -142,16 +171,19 @@ export class RoomConnection extends Context.Service<RoomConnection, {
       connect: (roomId, name) =>
         Stream.suspend(() => {
           const resume: { current: Resume | null } = { current: null }
-          return Stream.suspend(() => attempt(socketUrl(roomId, name), resume)).pipe(
+          return Stream.suspend(() => attempt(roomId, name, resume)).pipe(
             Stream.repeat(Schedule.spaced("2 seconds"))
           )
         }),
       announce: (next) =>
-        Effect.sync(() => {
+        Effect.gen(function*() {
           announcement = next
-          sendNow(ClientMessage.cases.Announced.make(next))
-        }),
-      postChat: (text) => Effect.sync(() => sendNow(ClientMessage.cases.PostedChat.make({ text })))
+          yield* send(ClientMessage.cases.Announced.make({ ...next, ...traced(yield* currentTraceparent) }))
+        }).pipe(Effect.withSpan("RoomConnection.announce", { kind: "producer" })),
+      postChat: (text) =>
+        Effect.gen(function*() {
+          yield* send(ClientMessage.cases.PostedChat.make({ text, ...traced(yield* currentTraceparent) }))
+        }).pipe(Effect.withSpan("RoomConnection.postChat", { kind: "producer" }))
     })
   })
 }
