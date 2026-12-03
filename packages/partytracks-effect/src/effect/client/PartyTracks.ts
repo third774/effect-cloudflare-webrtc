@@ -278,32 +278,36 @@ const make = (config?: PartyTracksConfig) =>
     const api = yield* RealtimeApi;
     const manager = yield* makeSessionManager(resolved);
 
+    /** The preferred RID of one track, and the number of pulls that use it. */
+    type RidEntry = {
+      readonly rid: string | undefined;
+      readonly pulls: number;
+    };
+
     /**
      * The preferred RID of each pulled track, shared by the pulls of the
      * track. The value is removed when the last pull of the track closes.
      */
-    const sharedRids = yield* Ref.make(
-      new Map<
-        string,
-        { readonly rid: string | undefined; readonly pulls: number }
-      >()
-    );
+    const sharedRids = yield* Ref.make(new Map<string, RidEntry>());
 
     const ridKey = (target: TrackMetadata) =>
       `${target.sessionId}\n${target.trackName}`;
 
     /** Uses the value of the track, or sets it when the track is new. */
     const acquireRid = (key: string, initial: string | undefined) =>
-      Ref.modify(sharedRids, (map) => {
-        const existing = map.get(key);
-        const next = new Map(map);
-        if (existing === undefined) {
-          next.set(key, { rid: initial, pulls: 1 });
-          return [initial, next] as const;
+      Ref.modify(
+        sharedRids,
+        (map): readonly [string | undefined, Map<string, RidEntry>] => {
+          const existing = map.get(key);
+          const next = new Map(map);
+          if (existing === undefined) {
+            next.set(key, { rid: initial, pulls: 1 });
+            return [initial, next];
+          }
+          next.set(key, { rid: existing.rid, pulls: existing.pulls + 1 });
+          return [existing.rid, next];
         }
-        next.set(key, { rid: existing.rid, pulls: existing.pulls + 1 });
-        return [existing.rid, next] as const;
-      });
+      );
 
     const releaseRid = (key: string) =>
       Ref.update(sharedRids, (map) => {
@@ -435,26 +439,26 @@ const make = (config?: PartyTracksConfig) =>
               track: Option.getOrElse(current, () => first),
               sendEncodings: sentEncodings
             });
-            yield* Effect.acquireRelease(
-              encodingsLock.withPermit(
-                Effect.gen(function* () {
-                  yield* Ref.set(published, Option.some(transceiver));
-                  // A setter that came during the negotiation stored a value
-                  // that no sender had yet.
-                  const newest = yield* Ref.get(encodings);
-                  if (!Equal.equals(newest, sentEncodings)) {
-                    yield* applyEncodings(transceiver, newest).pipe(
-                      Effect.catch((error) =>
-                        Effect.logWarning(
-                          "The encodings were not applied",
-                          error
-                        ).pipe(Effect.annotateLogs({ trackName }))
-                      )
-                    );
-                  }
-                })
-              ),
-              () => encodingsLock.withPermit(Ref.set(published, Option.none()))
+            yield* encodingsLock.withPermit(
+              Effect.gen(function* () {
+                yield* Effect.acquireRelease(
+                  Ref.set(published, Option.some(transceiver)),
+                  () => Ref.set(published, Option.none())
+                );
+                // A setter that came during the negotiation stored a value
+                // that no sender had yet.
+                const newest = yield* Ref.get(encodings);
+                if (!Equal.equals(newest, sentEncodings)) {
+                  yield* applyEncodings(transceiver, newest).pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning(
+                        "The encodings were not applied",
+                        error
+                      ).pipe(Effect.annotateLogs({ trackName }))
+                    )
+                  );
+                }
+              })
             );
             // The sender follows the source from here. No renegotiation.
             yield* tracks.pipe(
@@ -633,38 +637,38 @@ const make = (config?: PartyTracksConfig) =>
               trackName: target.trackName,
               preferredRid: sentRid
             });
-            yield* Effect.acquireRelease(
-              ridLock.withPermit(
-                Effect.gen(function* () {
-                  yield* Ref.set(
+            yield* ridLock.withPermit(
+              Effect.gen(function* () {
+                yield* Effect.acquireRelease(
+                  Ref.set(
                     live,
                     Option.some({ session, metadata: target, mid })
-                  );
-                  // A setter that came during the negotiation changed the
-                  // shared value that the request did not have.
-                  const newest = yield* readRid(key);
-                  if (newest !== sentRid) {
-                    yield* session.negotiator
-                      .update({
-                        sessionId: target.sessionId,
-                        trackName: target.trackName,
-                        preferredRid: newest,
-                        mid
-                      })
-                      .pipe(
-                        Effect.catch((error) =>
-                          Effect.logWarning(
-                            "The simulcast layer was not applied",
-                            error
-                          ).pipe(
-                            Effect.annotateLogs({ trackName: target.trackName })
-                          )
+                  ),
+                  () => Ref.set(live, Option.none())
+                );
+                // A setter that came during the negotiation changed the
+                // shared value that the request did not have.
+                const newest = yield* readRid(key);
+                if (newest !== sentRid) {
+                  yield* session.negotiator
+                    .update({
+                      sessionId: target.sessionId,
+                      trackName: target.trackName,
+                      preferredRid: newest,
+                      mid
+                    })
+                    .pipe(
+                      Effect.catch((error) =>
+                        Effect.logWarning(
+                          "The simulcast layer was not applied",
+                          error
+                        ).pipe(
+                          Effect.annotateLogs({ trackName: target.trackName })
                         )
-                      );
-                  }
-                })
-              ),
-              () => Ref.set(live, Option.none())
+                      )
+                    );
+                }
+              })
             );
             yield* Ref.set(attempts, 0);
             yield* setState({

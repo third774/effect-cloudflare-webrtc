@@ -380,6 +380,54 @@ describe("Pull", () => {
     }).pipe(Effect.provide(env.layer));
   });
 
+  it.effect(
+    "BUG-40 BUG-42 closing a pull during the late update does not wait for tracks/update",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: true,
+            sessionDescription: {
+              type: "offer",
+              sdp: JSON.stringify({ receive: [{ mid: "0", kind: "video" }] })
+            },
+            tracks: [{ trackName: "camera", sessionId: "publisher", mid: "0" }]
+          },
+          holdBody: true
+        });
+        env.sfu.respondOnce("/tracks/update", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: false,
+            tracks: [{ mid: "0" }]
+          },
+          holdBody: true
+        });
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        const pulled = yield* partyTracks
+          .pull(remote("camera"), { preferredRid: "h" })
+          .pipe(Scope.provide(scope));
+        yield* waitFor(pulled, "Negotiating");
+        yield* eventuallyEffect(
+          Effect.sync(() => env.sfu.requestsTo("/tracks/new").length === 1)
+        );
+        yield* pulled.setPreferredRid("l");
+        env.sfu.releaseBody();
+        yield* eventuallyEffect(
+          Effect.sync(() => env.sfu.requestsTo("/tracks/update").length === 1)
+        );
+        const closing = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.forkDetach
+        );
+        yield* advance(0);
+        expect(closing.pollUnsafe()).toBeDefined();
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
   it.effect("BUG-43 the shared RID is used after a reconnect", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {

@@ -327,6 +327,48 @@ describe("Push", () => {
   });
 
   it.effect(
+    "BUG-40 BUG-42 closing a push during the late apply does not wait for setParameters",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: false,
+            sessionDescription: { type: "answer", sdp: "{}" },
+            tracks: [{ trackName: "mic", mid: "0" }]
+          },
+          holdBody: true
+        });
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        const pushed = yield* partyTracks
+          .push(Stream.make(audio()), {
+            trackName: "mic",
+            sendEncodings: [{ rid: "a" }]
+          })
+          .pipe(Scope.provide(scope));
+        yield* waitFor(pushed, "Negotiating");
+        yield* eventually(() => env.sfu.requestsTo("/tracks/new").length === 1);
+        const { sender } = env.peerConnections.latest().transceiver("0");
+        let applied = 0;
+        sender.setParameters = () => {
+          applied++;
+          return new Promise<void>(() => {});
+        };
+        yield* pushed.setSendEncodings([{ rid: "b" }]);
+        env.sfu.releaseBody();
+        yield* eventually(() => applied === 1);
+        const closing = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.forkDetach
+        );
+        yield* advance(0);
+        expect(closing.pollUnsafe()).toBeDefined();
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
     "PUSH-10 BUG-15 after a reconnect the track is published again with new metadata",
     () => {
       const env = makeTestEnvironment();
