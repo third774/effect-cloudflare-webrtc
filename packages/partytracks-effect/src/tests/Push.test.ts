@@ -297,6 +297,35 @@ describe("Push", () => {
     }).pipe(Effect.provide(env.layer));
   });
 
+  it.effect("BUG-40 setSendEncodings during Negotiating is applied", () => {
+    const env = makeTestEnvironment();
+    return Effect.gen(function* () {
+      // The response waits, so that the push stays in `Negotiating` while the
+      // encodings change.
+      env.sfu.respondOnce("/tracks/new", {
+        status: 200,
+        body: {
+          requiresImmediateRenegotiation: false,
+          sessionDescription: { type: "answer", sdp: "{}" },
+          tracks: [{ trackName: "mic", mid: "0" }]
+        },
+        holdBody: true
+      });
+      const partyTracks = yield* PartyTracks;
+      const pushed = yield* partyTracks.push(Stream.make(audio()), {
+        trackName: "mic",
+        sendEncodings: [{ rid: "a" }]
+      });
+      yield* waitFor(pushed, "Negotiating");
+      yield* eventually(() => env.sfu.requestsTo("/tracks/new").length === 1);
+      yield* pushed.setSendEncodings([{ rid: "b" }]);
+      env.sfu.releaseBody();
+      yield* waitFor(pushed, "Published");
+      const { sender } = env.peerConnections.latest().transceiver("0");
+      expect(sender.getParameters().encodings).toEqual([{ rid: "b" }]);
+    }).pipe(Effect.provide(env.layer));
+  });
+
   it.effect(
     "PUSH-10 BUG-15 after a reconnect the track is published again with new metadata",
     () => {

@@ -1,7 +1,9 @@
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
+import * as Hash from "effect/Hash";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as RcMap from "effect/RcMap";
@@ -92,6 +94,26 @@ class PermanentFailure extends Data.TaggedError("PermanentFailure")<{
   readonly error: SessionError;
 }> {}
 
+/**
+ * The key of a shared pull. Two pulls of the same track have the same key, so
+ * the request of the first one is used for both.
+ */
+class PullKey implements Equal.Equal {
+  constructor(readonly input: PullTrackRequest) {}
+
+  [Equal.symbol](that: Equal.Equal): boolean {
+    return (
+      that instanceof PullKey &&
+      that.input.sessionId === this.input.sessionId &&
+      that.input.trackName === this.input.trackName
+    );
+  }
+
+  [Hash.symbol](): number {
+    return Hash.string(`${this.input.sessionId}\n${this.input.trackName}`);
+  }
+}
+
 export const makeSessionManager = (
   config: ResolvedConfig
 ): Effect.Effect<
@@ -150,19 +172,8 @@ export const makeSessionManager = (
 
       // The key of a pull is the track. The first pull of a key supplies the
       // request, which also has the first simulcast layer.
-      const pullKey = (input: PullTrackRequest) =>
-        `${input.sessionId}\n${input.trackName}`;
-      const pullInputs = new Map<string, PullTrackRequest>();
       const pulls = yield* RcMap.make({
-        lookup: (key: string) =>
-          Effect.gen(function* () {
-            const input = pullInputs.get(key);
-            pullInputs.delete(key);
-            if (input === undefined) {
-              return yield* Effect.die(`No pull request for ${key}`);
-            }
-            return yield* negotiator.pull(input);
-          })
+        lookup: (key: PullKey) => negotiator.pull(key.input)
       });
 
       const session: ActiveSession = {
@@ -170,12 +181,7 @@ export const makeSessionManager = (
         peerConnection,
         fail,
         negotiator,
-        pull: (input) =>
-          Effect.suspend(() => {
-            const key = pullKey(input);
-            pullInputs.set(key, input);
-            return RcMap.get(pulls, key);
-          })
+        pull: (input) => RcMap.get(pulls, new PullKey(input))
       };
 
       // The listeners are added synchronously, so that no event is lost.

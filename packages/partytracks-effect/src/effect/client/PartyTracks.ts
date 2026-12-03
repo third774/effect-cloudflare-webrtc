@@ -1,10 +1,12 @@
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -66,7 +68,7 @@ type SessionSlot =
   | { readonly _tag: "Failed"; readonly error: SessionError };
 
 export interface PushOptions {
-  /** Used when the transceiver is added. Change it with `setSendEncodings`. */
+  /** Used when the transceiver is added. A later value is applied with `setSendEncodings`. */
   readonly sendEncodings?: ReadonlyArray<RTCRtpEncodingParameters>;
   /** Default: a random UUID. */
   readonly trackName?: string;
@@ -112,14 +114,21 @@ export interface PushedTrack<E = never> {
    * each reconnect. Send it to the parties that pull the track.
    */
   readonly metadata: Stream.Stream<TrackMetadata>;
-  /** Applies new encodings to the sender. They are also used after a reconnect. */
+  /**
+   * Applies new encodings to the sender. A value that is set during a
+   * negotiation is applied when the transceiver is ready. The value is also
+   * used after a reconnect.
+   */
   readonly setSendEncodings: (
     encodings: ReadonlyArray<RTCRtpEncodingParameters>
   ) => Effect.Effect<void, SenderError>;
 }
 
 export interface PullOptions {
-  /** The first simulcast layer. Change it with `setPreferredRid`. */
+  /**
+   * The first simulcast layer. The first pull of a track supplies it. Change
+   * it with `setPreferredRid`.
+   */
   readonly preferredRid?: string;
 }
 
@@ -153,8 +162,10 @@ export interface PulledTrack<E = never> {
    */
   readonly track: Stream.Stream<MediaStreamTrack>;
   /**
-   * Changes the simulcast layer. No new track is made. The value is also
-   * used when the track is pulled again.
+   * Changes the simulcast layer of the track. No new track is made. A value
+   * that is set during a negotiation is sent when the track is live. The
+   * value belongs to the track, so a call on any pull of the track sets it,
+   * and it is also used when the track is pulled again.
    */
   readonly setPreferredRid: (
     rid: string
@@ -268,10 +279,59 @@ const make = (config?: PartyTracksConfig) =>
     const manager = yield* makeSessionManager(resolved);
 
     /**
+     * The preferred RID of each pulled track, shared by the pulls of the
+     * track. The value is removed when the last pull of the track closes.
+     */
+    const sharedRids = yield* Ref.make(
+      new Map<
+        string,
+        { readonly rid: string | undefined; readonly pulls: number }
+      >()
+    );
+
+    const ridKey = (target: TrackMetadata) =>
+      `${target.sessionId}\n${target.trackName}`;
+
+    /** Uses the value of the track, or sets it when the track is new. */
+    const acquireRid = (key: string, initial: string | undefined) =>
+      Ref.modify(sharedRids, (map) => {
+        const existing = map.get(key);
+        const next = new Map(map);
+        if (existing === undefined) {
+          next.set(key, { rid: initial, pulls: 1 });
+          return [initial, next] as const;
+        }
+        next.set(key, { rid: existing.rid, pulls: existing.pulls + 1 });
+        return [existing.rid, next] as const;
+      });
+
+    const releaseRid = (key: string) =>
+      Ref.update(sharedRids, (map) => {
+        const existing = map.get(key);
+        if (existing === undefined) return map;
+        const next = new Map(map);
+        if (existing.pulls <= 1) next.delete(key);
+        else next.set(key, { rid: existing.rid, pulls: existing.pulls - 1 });
+        return next;
+      });
+
+    const readRid = (key: string) =>
+      Ref.get(sharedRids).pipe(Effect.map((map) => map.get(key)?.rid));
+
+    const writeRid = (key: string, rid: string) =>
+      Ref.update(sharedRids, (map) => {
+        const existing = map.get(key);
+        if (existing === undefined) return map;
+        const next = new Map(map);
+        next.set(key, { rid, pulls: existing.pulls });
+        return next;
+      });
+
+    /**
      * The session for the pushes and pulls. It changes only when the session
      * changes, or when the session fails for good.
      */
-    const openSession: Stream.Stream<SessionSlot> = SubscriptionRef.changes(
+    const openSession: Stream.Stream<SessionSlot> = latestChanges(
       manager.state
     ).pipe(
       Stream.map(
@@ -324,12 +384,13 @@ const make = (config?: PartyTracksConfig) =>
           Option.none<MediaStreamTrack>()
         );
         const encodings = yield* Ref.make(options.sendEncodings ?? []);
+        const encodingsLock = yield* Semaphore.make(1);
         const published = yield* Ref.make(Option.none<RTCRtpTransceiver>());
         const attempts = yield* Ref.make(0);
         const setState = (next: PushState<E>) =>
           SubscriptionRef.set(state, next);
 
-        const tracks = SubscriptionRef.changes(latestTrack).pipe(
+        const tracks = latestChanges(latestTrack).pipe(
           Stream.filter(Option.isSome),
           Stream.map((track) => track.value)
         );
@@ -350,18 +411,50 @@ const make = (config?: PartyTracksConfig) =>
                 )
               );
 
+        const applyEncodings = (
+          transceiver: RTCRtpTransceiver,
+          next: ReadonlyArray<RTCRtpEncodingParameters>
+        ) =>
+          Effect.tryPromise({
+            try: () =>
+              transceiver.sender.setParameters({
+                ...transceiver.sender.getParameters(),
+                encodings: [...next]
+              }),
+            catch: (cause) =>
+              new SenderError({ operation: "setParameters", cause })
+          });
+
         const publishOnce = (session: ActiveSession, first: MediaStreamTrack) =>
           Effect.gen(function* () {
             yield* setState({ _tag: "Negotiating" });
             const current = yield* SubscriptionRef.get(latestTrack);
+            const sentEncodings = yield* Ref.get(encodings);
             const { transceiver } = yield* session.negotiator.push({
               trackName,
               track: Option.getOrElse(current, () => first),
-              sendEncodings: yield* Ref.get(encodings)
+              sendEncodings: sentEncodings
             });
             yield* Effect.acquireRelease(
-              Ref.set(published, Option.some(transceiver)),
-              () => Ref.set(published, Option.none())
+              encodingsLock.withPermit(
+                Effect.gen(function* () {
+                  yield* Ref.set(published, Option.some(transceiver));
+                  // A setter that came during the negotiation stored a value
+                  // that no sender had yet.
+                  const newest = yield* Ref.get(encodings);
+                  if (!Equal.equals(newest, sentEncodings)) {
+                    yield* applyEncodings(transceiver, newest).pipe(
+                      Effect.catch((error) =>
+                        Effect.logWarning(
+                          "The encodings were not applied",
+                          error
+                        ).pipe(Effect.annotateLogs({ trackName }))
+                      )
+                    );
+                  }
+                })
+              ),
+              () => encodingsLock.withPermit(Ref.set(published, Option.none()))
             );
             // The sender follows the source from here. No renegotiation.
             yield* tracks.pipe(
@@ -469,21 +562,14 @@ const make = (config?: PartyTracksConfig) =>
             Stream.map((s) => s.metadata)
           ),
           setSendEncodings: (next) =>
-            Effect.gen(function* () {
-              yield* Ref.set(encodings, next);
-              const transceiver = yield* Ref.get(published);
-              if (Option.isNone(transceiver)) return;
-              const { sender } = transceiver.value;
-              yield* Effect.tryPromise({
-                try: () =>
-                  sender.setParameters({
-                    ...sender.getParameters(),
-                    encodings: [...next]
-                  }),
-                catch: (cause) =>
-                  new SenderError({ operation: "setParameters", cause })
-              });
-            })
+            encodingsLock.withPermit(
+              Effect.gen(function* () {
+                yield* Ref.set(encodings, next);
+                const transceiver = yield* Ref.get(published);
+                if (Option.isNone(transceiver)) return;
+                yield* applyEncodings(transceiver.value, next);
+              })
+            )
         };
       });
 
@@ -499,7 +585,9 @@ const make = (config?: PartyTracksConfig) =>
         const latestMetadata = yield* SubscriptionRef.make(
           Option.none<TrackMetadata>()
         );
-        const preferredRid = yield* Ref.make(options.preferredRid);
+        const pendingRid = yield* Ref.make(options.preferredRid);
+        const currentRidKey = yield* Ref.make(Option.none<string>());
+        const ridLock = yield* Semaphore.make(1);
         const live = yield* Ref.make(
           Option.none<{
             readonly session: ActiveSession;
@@ -511,16 +599,71 @@ const make = (config?: PartyTracksConfig) =>
         const setState = (next: PullState<E>) =>
           SubscriptionRef.set(state, next);
 
+        /**
+         * Uses the RID of the target. It sets the RID when this pull is the
+         * first one of the track.
+         */
+        const useRid = (target: TrackMetadata) =>
+          Effect.gen(function* () {
+            const key = ridKey(target);
+            const current = yield* Ref.get(currentRidKey);
+            if (Option.isSome(current) && current.value === key) return;
+            yield* acquireRid(key, yield* Ref.get(pendingRid));
+            yield* Ref.set(currentRidKey, Option.some(key));
+            if (Option.isSome(current)) yield* releaseRid(current.value);
+          });
+
+        // The RID is removed when the last pull of the track closes.
+        yield* Effect.addFinalizer(() =>
+          Ref.get(currentRidKey).pipe(
+            Effect.flatMap((current) =>
+              Option.isSome(current) ? releaseRid(current.value) : Effect.void
+            )
+          )
+        );
+
         const pullOnce = (session: ActiveSession, target: TrackMetadata) =>
           Effect.gen(function* () {
             yield* setState({ _tag: "Negotiating", metadata: target });
+            yield* ridLock.withPermit(useRid(target));
+            const key = ridKey(target);
+            const sentRid = yield* readRid(key);
             const { mid, track, transceiver } = yield* session.pull({
               sessionId: target.sessionId,
               trackName: target.trackName,
-              preferredRid: yield* Ref.get(preferredRid)
+              preferredRid: sentRid
             });
             yield* Effect.acquireRelease(
-              Ref.set(live, Option.some({ session, metadata: target, mid })),
+              ridLock.withPermit(
+                Effect.gen(function* () {
+                  yield* Ref.set(
+                    live,
+                    Option.some({ session, metadata: target, mid })
+                  );
+                  // A setter that came during the negotiation changed the
+                  // shared value that the request did not have.
+                  const newest = yield* readRid(key);
+                  if (newest !== sentRid) {
+                    yield* session.negotiator
+                      .update({
+                        sessionId: target.sessionId,
+                        trackName: target.trackName,
+                        preferredRid: newest,
+                        mid
+                      })
+                      .pipe(
+                        Effect.catch((error) =>
+                          Effect.logWarning(
+                            "The simulcast layer was not applied",
+                            error
+                          ).pipe(
+                            Effect.annotateLogs({ trackName: target.trackName })
+                          )
+                        )
+                      );
+                  }
+                })
+              ),
               () => Ref.set(live, Option.none())
             );
             yield* Ref.set(attempts, 0);
@@ -570,7 +713,7 @@ const make = (config?: PartyTracksConfig) =>
             );
           });
 
-        const targets = SubscriptionRef.changes(latestMetadata).pipe(
+        const targets = latestChanges(latestMetadata).pipe(
           Stream.changesWith((a, b) =>
             Option.isNone(a) || Option.isNone(b)
               ? a._tag === b._tag
@@ -628,18 +771,22 @@ const make = (config?: PartyTracksConfig) =>
             Stream.map((s) => s.track)
           ),
           setPreferredRid: (rid) =>
-            Effect.gen(function* () {
-              yield* Ref.set(preferredRid, rid);
-              const current = yield* Ref.get(live);
-              if (Option.isNone(current)) return;
-              const { session, metadata: target, mid } = current.value;
-              yield* session.negotiator.update({
-                sessionId: target.sessionId,
-                trackName: target.trackName,
-                preferredRid: rid,
-                mid
-              });
-            })
+            ridLock.withPermit(
+              Effect.gen(function* () {
+                yield* Ref.set(pendingRid, rid);
+                const key = yield* Ref.get(currentRidKey);
+                if (Option.isSome(key)) yield* writeRid(key.value, rid);
+                const current = yield* Ref.get(live);
+                if (Option.isNone(current)) return;
+                const { session, metadata: target, mid } = current.value;
+                yield* session.negotiator.update({
+                  sessionId: target.sessionId,
+                  trackName: target.trackName,
+                  preferredRid: rid,
+                  mid
+                });
+              })
+            )
         };
       });
 
