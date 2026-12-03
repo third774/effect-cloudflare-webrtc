@@ -18,6 +18,7 @@ import { chromium, firefox, webkit } from "playwright";
 import { routePartyTracksRequest } from "../src/server/index";
 
 import type { BrowserType, Page } from "playwright";
+import type { HistoryEntry } from "./api";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 
@@ -142,6 +143,325 @@ async function until<A>(
     await sleep(100);
   }
   return undefined;
+}
+
+type Report = (name: string, ok: boolean, detail?: string) => boolean;
+
+/** A value from the API history that is short enough for the output. */
+function short(value: unknown): unknown {
+  if (typeof value === "string")
+    return value.length > 80
+      ? `${value.slice(0, 80)}... (${value.length} chars)`
+      : value;
+  if (Array.isArray(value)) return value.map(short);
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        key === "sessionToken" ? "<redacted>" : short(entry)
+      ])
+    );
+  }
+  return value;
+}
+
+function describeEvent(entry: HistoryEntry): string {
+  const endpoint = entry.endpoint.replace(/[0-9a-f]{64}/g, "S");
+  const body = JSON.stringify(short(entry.body));
+  return entry.type === "request"
+    ? `> ${entry.method} ${endpoint} ${body}`
+    : `${entry.status} ${endpoint} ${body}`;
+}
+
+/** The media sections of an offer, for the output. */
+function offerSections(body: unknown): string {
+  if (typeof body !== "object" || body === null) return "";
+  if (!("sessionDescription" in body)) return "";
+  const description = body.sessionDescription;
+  if (typeof description !== "object" || description === null) return "";
+  if (!("sdp" in description)) return "";
+  const { sdp } = description;
+  if (typeof sdp !== "string") return "";
+  return sdp
+    .split("\r\n")
+    .filter(
+      (line) =>
+        line.startsWith("m=") ||
+        line.startsWith("a=mid:") ||
+        line.startsWith("a=group:") ||
+        line.startsWith("a=inactive") ||
+        line.startsWith("a=sendonly")
+    )
+    .join(", ");
+}
+
+const isResponseFor = (
+  entry: HistoryEntry,
+  path: string
+): entry is Extract<HistoryEntry, { type: "response" }> =>
+  entry.type === "response" && entry.endpoint.includes(path);
+
+/** How many tracks a `tracks/close` response says are closed. */
+function closedTracks(entry: HistoryEntry): number {
+  if (entry.type !== "response") return 0;
+  const body = entry.body;
+  if (typeof body !== "object" || body === null || !("tracks" in body))
+    return 0;
+  const { tracks } = body;
+  return Array.isArray(tracks) ? tracks.length : 0;
+}
+
+/** The log of a page, for the detail of a failed step. */
+async function logOf(page: Page): Promise<string> {
+  return (await page.evaluate(() => window.live.log)).slice(-8).join(" | ");
+}
+
+async function runBatchCloseScenario(
+  open: () => Promise<Page>,
+  step: Report
+): Promise<void> {
+  const publisher = await open();
+  const subscriber = await open();
+  try {
+    await publisher.evaluate(() => window.live.publish("first"));
+    await until(async () => {
+      const count = await publisher.evaluate(
+        () => window.live.publishedMetadata.length
+      );
+      return count >= 1 ? count : undefined;
+    }, 30_000);
+    await publisher.evaluate(() => window.live.publish("second"));
+    const published = await until(async () => {
+      const count = await publisher.evaluate(
+        () => window.live.publishedMetadata.length
+      );
+      return count >= 2 ? count : undefined;
+    }, 30_000);
+    if (
+      !step(
+        "BUG-56 two tracks are published",
+        published === 2,
+        `${published ?? 0} metadata; session ${JSON.stringify(
+          await publisher.evaluate(() => window.live.session())
+        )}; ${await logOf(publisher)}; ${(
+          await publisher.evaluate(() => window.live.history())
+        )
+          .map(describeEvent)
+          .join(" || ")}`
+      )
+    ) {
+      return;
+    }
+    const session = await publisher.evaluate(() => window.live.session());
+    const start = (await publisher.evaluate(() => window.live.history()))
+      .length;
+
+    // Both closes in the same turn of the event loop, so that they batch.
+    await publisher.evaluate(() =>
+      window.live.unpublishMany(["first", "second"])
+    );
+    const events = await until(async () => {
+      const entries = (
+        await publisher.evaluate(() => window.live.history())
+      ).slice(start);
+      const closed = entries
+        .filter((entry) => isResponseFor(entry, "/tracks/close"))
+        .reduce((count, entry) => count + closedTracks(entry), 0);
+      return closed >= 2 ? entries : undefined;
+    }, 20_000);
+    const closeRequests =
+      events?.filter(
+        (entry) =>
+          entry.type === "request" && entry.endpoint.includes("/tracks/close")
+      ).length ?? 0;
+    step(
+      "BUG-56 the two last tracks close in one batch",
+      events !== undefined &&
+        closeRequests === 1 &&
+        events
+          .filter((entry) => isResponseFor(entry, "/tracks/close"))
+          .every((entry) => entry.type === "response" && entry.status === 200),
+      events === undefined
+        ? await logOf(publisher)
+        : events
+            .filter((entry) => entry.endpoint.includes("/tracks/close"))
+            .map(describeEvent)
+            .join(" || ")
+    );
+
+    await publisher.evaluate(() => window.live.publish("third"));
+    const third = await until(
+      () => publisher.evaluate(() => window.live.publishedMetadata[2]),
+      30_000
+    );
+    step(
+      "BUG-56 a push after two tracks are closed in one batch is Published",
+      third !== undefined && third.sessionId === session.sessionId,
+      third === undefined
+        ? `${await logOf(publisher)} || ${(
+            await publisher.evaluate(() => window.live.history())
+          )
+            .slice(start)
+            .filter((entry) => entry.endpoint.includes("/tracks/new"))
+            .map(describeEvent)
+            .join(" || ")}`
+        : `the session was ${third.sessionId === session.sessionId ? "kept" : "replaced"}`
+    );
+
+    if (third !== undefined) {
+      await subscriber.evaluate(
+        (metadata) => window.live.subscribe("third", metadata),
+        third
+      );
+      const received = await until(async () => {
+        const result = await subscriber.evaluate(() =>
+          window.live.received("third")
+        );
+        return result.bytes > 0 ? result : undefined;
+      }, 30_000);
+      step(
+        "BUG-56 a second page pulls the third track",
+        received !== undefined,
+        received === undefined
+          ? await logOf(subscriber)
+          : `${received.bytes} bytes`
+      );
+    }
+  } finally {
+    await publisher.close();
+    await subscriber.close();
+  }
+}
+
+async function runFailedPushScenario(
+  open: () => Promise<Page>,
+  step: Report
+): Promise<void> {
+  const publisher = await open();
+  try {
+    const start = (await publisher.evaluate(() => window.live.history()))
+      .length;
+    await publisher.evaluate(() =>
+      window.live.failNext({
+        path: "/tracks/new",
+        status: 503,
+        body: {
+          errorCode: "temporarily_unavailable_error",
+          errorDescription: "The live test refused this request"
+        }
+      })
+    );
+    await publisher.evaluate(() => window.live.publish("retried"));
+    const published = await until(
+      () => publisher.evaluate(() => window.live.publishedMetadata[0]),
+      30_000
+    );
+    const events = (
+      await publisher.evaluate(() => window.live.history())
+    ).slice(start);
+    const refused = events.some(
+      (entry) => isResponseFor(entry, "/tracks/new") && entry.status === 503
+    );
+    const accepted = events.some(
+      (entry) => isResponseFor(entry, "/tracks/new") && entry.status === 200
+    );
+    // The retry uses the session that the first attempt made.
+    const newSessions = events.filter(
+      (entry) =>
+        entry.type === "response" && entry.endpoint.includes("/sessions/new")
+    ).length;
+    step(
+      "BUG-57 a push retries after a 503 tracks/new and is Published",
+      published !== undefined && refused && accepted && newSessions === 1,
+      `${published === undefined ? `${await logOf(publisher)} || ` : ""}${
+        newSessions === 1
+          ? "the session was kept"
+          : `${newSessions} sessions were made`
+      } || ${events
+        .filter((entry) => entry.endpoint.includes("/tracks/new"))
+        .map(
+          (entry) => `${describeEvent(entry)} [${offerSections(entry.body)}]`
+        )
+        .join(" || ")}`
+    );
+  } finally {
+    await publisher.close();
+  }
+}
+
+async function runRetriedCloseScenario(
+  open: () => Promise<Page>,
+  step: Report
+): Promise<void> {
+  const publisher = await open();
+  try {
+    await publisher.evaluate(() => window.live.publish("keep"));
+    await until(async () => {
+      const count = await publisher.evaluate(
+        () => window.live.publishedMetadata.length
+      );
+      return count >= 1 ? count : undefined;
+    }, 30_000);
+    await publisher.evaluate(() => window.live.publish("drop"));
+    const published = await until(async () => {
+      const count = await publisher.evaluate(
+        () => window.live.publishedMetadata.length
+      );
+      return count >= 2 ? count : undefined;
+    }, 30_000);
+    if (
+      !step(
+        "BUG-22 two tracks are published",
+        published === 2,
+        `${published ?? 0} metadata; ${await logOf(publisher)}`
+      )
+    ) {
+      return;
+    }
+    const session = await publisher.evaluate(() => window.live.session());
+    const start = (await publisher.evaluate(() => window.live.history()))
+      .length;
+    await publisher.evaluate(() =>
+      window.live.failNext({
+        path: "/tracks/close",
+        status: 503,
+        body: {
+          errorCode: "temporarily_unavailable_error",
+          errorDescription: "The live test refused this request"
+        }
+      })
+    );
+    await publisher.evaluate(() => window.live.unpublish("drop"));
+    const closes = await until(async () => {
+      const responses = (await publisher.evaluate(() => window.live.history()))
+        .slice(start)
+        .filter((entry) => isResponseFor(entry, "/tracks/close"));
+      return responses.length >= 2 ? responses : undefined;
+    }, 30_000);
+    const statuses = (closes ?? []).map((entry) =>
+      entry.type === "response" ? entry.status : 0
+    );
+    const keep = await publisher.evaluate(() => window.live.pushState("keep"));
+    const after = await publisher.evaluate(() => window.live.session());
+    step(
+      "BUG-22 a close refused one time is tried again and the other track stays published",
+      closes !== undefined &&
+        statuses[0] === 503 &&
+        statuses.at(-1) === 200 &&
+        keep?.tag === "Published" &&
+        after.sessionId === session.sessionId,
+      `close statuses ${JSON.stringify(statuses)}, the kept track ${JSON.stringify(keep)}, the session was ${
+        after.sessionId === session.sessionId ? "kept" : "replaced"
+      } || ${await logOf(publisher)} || ${(
+        await publisher.evaluate(() => window.live.history())
+      )
+        .slice(start)
+        .map(describeEvent)
+        .join(" || ")}`
+    );
+  } finally {
+    await publisher.close();
+  }
 }
 
 async function runBrowser(
@@ -382,7 +702,18 @@ async function runBrowser(
         (entry.status !== 200 ||
           JSON.stringify(entry.body).includes("errorCode"))
     );
-    step("responses with an error", true, JSON.stringify(problems));
+    step(
+      "responses with an error",
+      true,
+      problems.map(describeEvent).join(" || ")
+    );
+
+    // The scenarios of BUG-56, BUG-57, and BUG-22 use the Effect API.
+    if (api === "effect") {
+      await runBatchCloseScenario(open, step);
+      await runFailedPushScenario(open, step);
+      await runRetriedCloseScenario(open, step);
+    }
   } catch (error) {
     step("the test ran", false, String(error));
   } finally {
