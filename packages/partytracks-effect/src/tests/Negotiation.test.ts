@@ -449,14 +449,42 @@ describe("Negotiation", () => {
   );
 
   it.effect(
-    "BUG-57 a failed push rolls back before it stops its transceivers",
+    "BUG-57 a failed push is tried again with the same transceiver",
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
         env.peerConnections.configure = (peerConnection) => {
-          peerConnection.onTransceiverStop = () => {
-            peerConnection.operations.push("stop");
-          };
+          peerConnection.keepsMidOnRollback = true;
+        };
+        env.sfu.respondOnce("/tracks/new", {
+          status: 503,
+          body: { errorCode: "temporarily_unavailable_error" }
+        });
+        const partyTracks = yield* PartyTracks;
+        const pushed = yield* partyTracks.push(Stream.make(audio()), {
+          trackName: "mic"
+        });
+        yield* waitForTag(pushed.state.get, "Published", 1_000);
+        const requests = env.sfu.requestsTo("/tracks/new");
+        expect(requests).toHaveLength(2);
+        // The second attempt uses the same transceiver, and thus the same mid.
+        expect(requests[0]?.body).toMatchObject({ tracks: [{ mid: "0" }] });
+        expect(requests[1]?.body).toMatchObject({ tracks: [{ mid: "0" }] });
+        const peerConnection = env.peerConnections.latest();
+        expect(peerConnection.allTransceivers).toHaveLength(1);
+        expect(peerConnection.allTransceivers[0]?.stopped).toBe(false);
+        expect(env.peerConnections.created).toHaveLength(1);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-57 the push shows Retrying during the retry in the batch",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.peerConnections.configure = (peerConnection) => {
+          peerConnection.keepsMidOnRollback = true;
         };
         env.sfu.respondOnce("/tracks/new", {
           status: 503,
@@ -464,12 +492,100 @@ describe("Negotiation", () => {
         });
         const partyTracks = yield* PartyTracks;
         const pushed = yield* partyTracks.push(Stream.make(audio()));
-        yield* waitForTag(pushed.state.get, "Published", 500);
-        const { operations } = env.peerConnections.latest();
-        const rollback = operations.indexOf("setLocalDescription:rollback");
-        const stop = operations.indexOf("stop");
-        expect(rollback).toBeGreaterThan(-1);
-        expect(stop).toBeGreaterThan(rollback);
+        const retrying = yield* waitForTag(pushed.state.get, "Retrying");
+        expect(retrying).toMatchObject({
+          attempt: 1,
+          error: {
+            _tag: "ApiResponseError",
+            errorCode: "temporarily_unavailable_error"
+          }
+        });
+        const peerConnection = env.peerConnections.latest();
+        expect(peerConnection.allTransceivers).toHaveLength(1);
+        expect(peerConnection.allTransceivers[0]?.stopped).toBe(false);
+        expect(peerConnection.signalingState).toBe("stable");
+        // The retry comes after the delay, in the same exchange.
+        yield* advance(200);
+        expect((yield* pushed.state.get)._tag).toBe("Retrying");
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        yield* waitForTag(pushed.state.get, "Published", 200);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-57 after the last retry the session is replaced and the push is sent on the new session",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        for (let i = 0; i < 4; i++) {
+          env.sfu.respondOnce("/tracks/new", {
+            status: 503,
+            body: { errorCode: "temporarily_unavailable_error" }
+          });
+        }
+        const partyTracks = yield* PartyTracks;
+        const pushed = yield* partyTracks.push(Stream.make(audio()), {
+          trackName: "mic"
+        });
+        const published = yield* waitForTag(
+          pushed.state.get,
+          "Published",
+          5_000
+        );
+        expect(published.metadata.sessionId).toBe("session-1");
+        expect(
+          env.sfu
+            .requestsTo("/tracks/new")
+            .map((request) => request.path.split("/")[2])
+        ).toEqual([
+          "session-0",
+          "session-0",
+          "session-0",
+          "session-0",
+          "session-1"
+        ]);
+        expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
+        const oldPeerConnection = env.peerConnections.created[0];
+        expect(oldPeerConnection?.allTransceivers).toHaveLength(1);
+        expect(oldPeerConnection?.allTransceivers[0]?.stopped).toBe(false);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-57 a push that fails with a Fail error replaces the session and fails",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const partyTracks = yield* PartyTracks;
+        const staying = yield* partyTracks.push(Stream.make(audio()), {
+          trackName: "staying"
+        });
+        yield* waitForTag(staying.state.get, "Published");
+        env.sfu.respondOnce("/tracks/new", {
+          status: 400,
+          body: { errorCode: "invalid_params" }
+        });
+        const failing = yield* partyTracks.push(Stream.make(audio()), {
+          trackName: "failing"
+        });
+        const failed = yield* waitForTag(failing.state.get, "Failed");
+        expect(failed.error).toMatchObject({ errorCode: "invalid_params" });
+        // The session is replaced, so the other push is sent again there.
+        yield* waitForTag(staying.state.get, "WaitingForSession", 500);
+        const published = yield* waitForTag(
+          staying.state.get,
+          "Published",
+          500
+        );
+        expect(published.metadata.sessionId).toBe("session-1");
+        expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
+        expect(
+          env.sfu
+            .requestsTo("/tracks/new")
+            .map((request) => request.path.split("/")[2])
+        ).toContain("session-1");
       }).pipe(Effect.provide(env.layer));
     }
   );

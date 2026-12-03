@@ -437,7 +437,11 @@ const make = (config?: PartyTracksConfig) =>
             const { transceiver } = yield* session.negotiator.push({
               trackName,
               track: Option.getOrElse(current, () => first),
-              sendEncodings: sentEncodings
+              sendEncodings: sentEncodings,
+              onRetry: (error, attempt) =>
+                Ref.set(attempts, attempt).pipe(
+                  Effect.andThen(setState({ _tag: "Retrying", error, attempt }))
+                )
             });
             yield* encodingsLock.withPermit(
               Effect.gen(function* () {
@@ -487,7 +491,7 @@ const make = (config?: PartyTracksConfig) =>
             if (Option.isNone(first)) return false;
             return yield* publishOnce(session, first.value).pipe(
               Effect.tapError((error) =>
-                errorAction(error) === "Retry"
+                error._tag === "TrackError" && errorAction(error) === "Retry"
                   ? Ref.updateAndGet(attempts, (n) => n + 1).pipe(
                       Effect.flatMap((attempt) =>
                         setState({ _tag: "Retrying", error, attempt })
@@ -495,9 +499,12 @@ const make = (config?: PartyTracksConfig) =>
                     )
                   : Effect.void
               ),
+              // The exchange of a push retries inside the batch. Only a track
+              // that the SFU refused is tried again here.
               Effect.retry({
                 schedule: resolved.trackRetry,
-                while: (error) => errorAction(error) === "Retry"
+                while: (error) =>
+                  error._tag === "TrackError" && errorAction(error) === "Retry"
               }),
               Effect.catch((error) =>
                 // When the session is replaced, the push starts again there.

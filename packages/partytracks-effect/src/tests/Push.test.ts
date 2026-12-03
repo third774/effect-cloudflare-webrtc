@@ -554,7 +554,7 @@ describe("Push", () => {
           }
         });
         const peerConnection = env.peerConnections.latest();
-        // The local offer is removed, and the transceiver is not used again.
+        // The local offer is removed, and the same transceiver is used again.
         expect(peerConnection.operations).toContain(
           "setLocalDescription:rollback"
         );
@@ -562,12 +562,11 @@ describe("Push", () => {
         yield* advance(200);
         expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
         const published = yield* waitFor(pushed, "Published", 100);
-        // The same session. The first transceiver was stopped.
         expect(published.metadata.sessionId).toBe("session-0");
         expect(peerConnection.allTransceivers.map((t) => t.stopped)).toEqual([
-          true,
           false
         ]);
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(2);
       }).pipe(Effect.provide(env.layer));
     }
   );

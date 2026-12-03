@@ -3,8 +3,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as PubSub from "effect/PubSub";
+import * as Pull from "effect/Pull";
 import * as Request from "effect/Request";
 import * as RequestResolver from "effect/RequestResolver";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 
 import {
@@ -36,6 +38,11 @@ export interface PushInput {
   readonly trackName: string;
   readonly track: MediaStreamTrack;
   readonly sendEncodings: ReadonlyArray<RTCRtpEncodingParameters>;
+  /**
+   * Called before each retry of the exchange, with the error and the number
+   * of the attempt that failed. It must not fail and must not block.
+   */
+  readonly onRetry: (error: PushError, attempt: number) => Effect.Effect<void>;
 }
 
 export interface PushResult {
@@ -105,6 +112,10 @@ const batchDelay = "1 millis";
 
 // How many times a close is tried again after an error of the SFU.
 const closeRetries = 5;
+
+// How many times the exchange of a push is tried again with the same
+// transceivers after an error of the SFU.
+const pushExchangeRetries = 3;
 
 const trackError = (result: TrackResult, errorCode: string) =>
   new TrackError({
@@ -310,22 +321,75 @@ export const makeNegotiator = (options: {
             return response;
           });
 
-          const result = yield* Effect.result(exchange);
-          if (result._tag === "Failure") {
-            yield* recover(result.failure);
-            for (const { transceiver } of added) transceiver.stop();
-            for (const { entry } of added) {
-              entry.completeUnsafe(Exit.fail(result.failure));
+          // A transceiver that was never negotiated must not be stopped: each
+          // later offer of the session is then refused. Thus a retry uses the
+          // same transceivers, and a session that cannot use them is replaced.
+          const retryExchange = Effect.gen(function* () {
+            const retryDelay = yield* Schedule.toStepWithSleep(
+              config.trackRetry
+            );
+            let attempt = 0;
+            while (true) {
+              const result = yield* Effect.result(exchange);
+              if (result._tag === "Success") return result.success;
+              const error = result.failure;
+              if (errorAction(error) === "ReplaceSession") {
+                yield* recover(error);
+                for (const { entry } of added) {
+                  entry.completeUnsafe(Exit.fail(error));
+                }
+                return undefined;
+              }
+              yield* recover(error);
+              if (errorAction(error) === "Fail") {
+                // The session cannot make a valid offer with these
+                // transceivers, and it closes its peer connection.
+                for (const { entry } of added) {
+                  entry.completeUnsafe(Exit.fail(error));
+                }
+                yield* fail(unknown("tracks/new")(error));
+                return undefined;
+              }
+              if (
+                attempt >= pushExchangeRetries ||
+                peerConnection.signalingState !== "stable"
+              ) {
+                const replace = unknown("tracks/new")(error);
+                for (const { entry } of added) {
+                  entry.completeUnsafe(Exit.fail(replace));
+                }
+                yield* fail(replace);
+                return undefined;
+              }
+              attempt += 1;
+              yield* Effect.forEach(
+                added,
+                ({ entry }) => entry.request.input.onRetry(error, attempt),
+                { discard: true }
+              );
+              const next = yield* Pull.matchEffect(retryDelay(error), {
+                onSuccess: () => Effect.succeed(true),
+                onFailure: (cause) => Effect.die(cause),
+                onDone: () => Effect.succeed(false)
+              });
+              if (!next) {
+                // The retry policy of the push ended.
+                for (const { entry } of added) {
+                  entry.completeUnsafe(Exit.fail(error));
+                }
+                yield* fail(unknown("tracks/new")(error));
+                return undefined;
+              }
             }
-            return;
-          }
+          });
+
+          const response = yield* retryExchange;
+          if (response === undefined) return;
 
           let sessionError: TrackError | undefined;
           for (const { entry, transceiver } of added) {
             const { mid } = transceiver;
-            const trackResult = result.success.tracks?.find(
-              (t) => t.mid === mid
-            );
+            const trackResult = response.tracks?.find((t) => t.mid === mid);
             if (
               mid === null ||
               trackResult === undefined ||
