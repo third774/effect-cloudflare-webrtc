@@ -15,7 +15,7 @@ import { SenderError } from "./Errors";
 import { MediaDevices } from "./MediaDevices";
 import { PeerConnections } from "./PeerConnections";
 import { RealtimeApi } from "./RealtimeApi";
-import { fromSubscriptionRef, map } from "./Subscribable";
+import { fromSubscriptionRef, latestChanges, map } from "./Subscribable";
 import { trackMetadataEquals } from "./TrackMetadata";
 import { errorAction } from "./internal/errorAction";
 import { makeSessionManager } from "./internal/Session";
@@ -421,7 +421,7 @@ const make = (config?: PartyTracksConfig) =>
         return {
           trackName,
           state: fromSubscriptionRef(state),
-          metadata: SubscriptionRef.changes(state).pipe(
+          metadata: latestChanges(state).pipe(
             Stream.filter((s) => s._tag === "Published"),
             Stream.map((s) => s.metadata)
           ),
@@ -557,7 +557,7 @@ const make = (config?: PartyTracksConfig) =>
 
         return {
           state: fromSubscriptionRef(state),
-          track: SubscriptionRef.changes(state).pipe(
+          track: latestChanges(state).pipe(
             Stream.filter((s) => s._tag === "Live"),
             Stream.map((s) => s.track)
           ),
