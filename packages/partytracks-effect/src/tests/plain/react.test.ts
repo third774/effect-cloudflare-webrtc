@@ -77,6 +77,77 @@ describe("React hooks", () => {
     await until(() => sfu.requestsTo("/tracks/close").length === 1);
   });
 
+  it("BUG-40 usePushedTrack sends a new value after a failed call", async () => {
+    const { peerConnections, partyTracks } = client();
+    const track = new FakeMediaStreamTrack("audio");
+    const { result, rerender } = renderHook(
+      ({ maxBitrate }) =>
+        usePushedTrack(partyTracks, track, { sendEncodings: [{ maxBitrate }] }),
+      { initialProps: { maxBitrate: 1000 } }
+    );
+    await settle(() => result.current.metadata);
+    const { sender } = peerConnections.latest().transceiver("0");
+    sender.failNext = new Error("setParameters failed");
+    rerender({ maxBitrate: 500 });
+    await settle(() => sender.failNext === undefined);
+
+    rerender({ maxBitrate: 600 });
+    await settle(() => sender.getParameters().encodings[0]?.maxBitrate === 600);
+    expect(sender.parametersSet).toEqual([[{ maxBitrate: 600 }]]);
+  });
+
+  it("BUG-40 usePushedTrack keeps the value before a failed call as applied", async () => {
+    const { peerConnections, partyTracks } = client();
+    const track = new FakeMediaStreamTrack("audio");
+    const { result, rerender } = renderHook(
+      ({ maxBitrate }) =>
+        usePushedTrack(partyTracks, track, { sendEncodings: [{ maxBitrate }] }),
+      { initialProps: { maxBitrate: 1000 } }
+    );
+    await settle(() => result.current.metadata);
+    const { sender } = peerConnections.latest().transceiver("0");
+    sender.failNext = new Error("setParameters failed");
+    rerender({ maxBitrate: 500 });
+    await settle(() => sender.failNext === undefined);
+
+    rerender({ maxBitrate: 1000 });
+    await sleep(20);
+    expect(sender.parametersSet).toEqual([]);
+    expect(sender.getParameters().encodings).toEqual([{ maxBitrate: 1000 }]);
+  });
+
+  it("BUG-53 usePulledTrack clears preferredRid", async () => {
+    const { sfu, partyTracks } = client();
+    const initial: { preferredRid: string | undefined } = {
+      preferredRid: "h"
+    };
+    const { result, rerender } = renderHook(
+      ({ preferredRid }: { preferredRid: string | undefined }) =>
+        usePulledTrack(partyTracks, remote("camera"), { preferredRid }),
+      { initialProps: initial }
+    );
+    await settle(() => result.current.track);
+    expect(sfu.requestsTo("/tracks/new")[0]?.body).toMatchObject({
+      tracks: [{ simulcast: { preferredRid: "h" } }]
+    });
+
+    rerender({ preferredRid: undefined });
+    await settle(() => sfu.requestsTo("/tracks/update").length === 1);
+    expect(sfu.requestsTo("/tracks/update")[0]?.body).toMatchObject({
+      tracks: [{ simulcast: { preferredRid: "" } }]
+    });
+  });
+
+  it("BUG-53 usePulledTrack sends nothing when preferredRid starts undefined", async () => {
+    const { sfu, partyTracks } = client();
+    const { result } = renderHook(() =>
+      usePulledTrack(partyTracks, remote("camera"))
+    );
+    await settle(() => result.current.track);
+    await sleep(20);
+    expect(sfu.requestsTo("/tracks/update")).toHaveLength(0);
+  });
+
   it("usePulledTrack pulls while the component is mounted, and follows the metadata and the preferred rid", async () => {
     const { sfu, partyTracks } = client();
     const noMetadata: {

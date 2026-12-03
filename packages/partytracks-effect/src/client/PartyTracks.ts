@@ -276,7 +276,16 @@ export function createPartyTracksFromLayer(
         metadata,
         setSendEncodings: (encodings) =>
           handle.then((pushed) =>
-            settle(runtime, pushed.setSendEncodings(encodings))
+            settle(
+              runtime,
+              pushed
+                .setSendEncodings(encodings)
+                .pipe(
+                  Effect.tapError((error) =>
+                    Effect.logWarning("setSendEncodings failed", error)
+                  )
+                )
+            )
           ),
         close,
         [Symbol.asyncDispose]: close
@@ -309,7 +318,18 @@ export function createPartyTracksFromLayer(
         state,
         track,
         setPreferredRid: (rid) =>
-          handle.then((pulled) => settle(runtime, pulled.setPreferredRid(rid))),
+          handle.then((pulled) =>
+            settle(
+              runtime,
+              pulled
+                .setPreferredRid(rid)
+                .pipe(
+                  Effect.tapError((error) =>
+                    Effect.logWarning("setPreferredRid failed", error)
+                  )
+                )
+            )
+          ),
         close,
         [Symbol.asyncDispose]: close
       };
