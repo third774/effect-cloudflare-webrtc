@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Logger from "effect/Logger";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -294,4 +296,221 @@ describe("Negotiation", () => {
       expect(published.metadata.sessionId).toBe("session-1");
     }).pipe(Effect.provide(env.layer));
   });
+
+  it.effect(
+    "BUG-22 a negotiated close that the SFU refuses one time is tried again",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const partyTracks = yield* PartyTracks;
+        const closing = yield* Scope.make();
+        const closingTrack = yield* partyTracks
+          .push(Stream.make(audio()))
+          .pipe(Scope.provide(closing));
+        const stayingTrack = yield* partyTracks.push(Stream.make(audio()));
+        yield* waitForTag(closingTrack.state.get, "Published");
+        yield* waitForTag(stayingTrack.state.get, "Published");
+        env.sfu.respondOnce("/tracks/close", {
+          status: 503,
+          body: { errorCode: "temporarily_unavailable_error" }
+        });
+        yield* Scope.close(closing, Exit.void);
+        yield* eventually(
+          () => env.sfu.requestsTo("/tracks/close").length === 2,
+          400
+        );
+        yield* advance(5);
+        const closes = env.sfu.requestsTo("/tracks/close");
+        // The second attempt is a new offer for the same track.
+        expect(closes[1]?.body).toMatchObject({
+          force: false,
+          sessionDescription: { type: "offer" },
+          tracks: [{ mid: "0" }]
+        });
+        expect(env.peerConnections.created).toHaveLength(1);
+        expect(env.peerConnections.latest().signalingState).toBe("stable");
+        expect((yield* stayingTrack.state.get)._tag).toBe("Published");
+        expect((yield* partyTracks.session.get)._tag).toBe("Open");
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-39 a per-track session_error of a push replaces the session",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: false,
+            sessionDescription: { type: "answer", sdp: "{}" },
+            tracks: [{ trackName: "bad", mid: "0", errorCode: "session_error" }]
+          }
+        });
+        const partyTracks = yield* PartyTracks;
+        const pushed = yield* partyTracks.push(Stream.make(audio()), {
+          trackName: "bad"
+        });
+        const published = yield* waitForTag(pushed.state.get, "Published", 500);
+        expect(published.metadata.sessionId).toBe("session-1");
+        expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-39 a per-track invalid_session_description of a pull replaces the session",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: false,
+            tracks: [
+              {
+                trackName: "a",
+                sessionId: "publisher",
+                mid: "0",
+                errorCode: "invalid_session_description"
+              }
+            ]
+          }
+        });
+        const partyTracks = yield* PartyTracks;
+        const pulled = yield* partyTracks.pull(remote("a"));
+        yield* waitForTag(pulled.state.get, "Live", 500);
+        expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
+        expect(env.sfu.sessions.get("session-1")?.pulled.size).toBe(1);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect("BUG-44 a close_track_error response is not tried again", () => {
+    const env = makeTestEnvironment({
+      trackRetry: Schedule.spaced("10 millis")
+    });
+    const warnings: string[] = [];
+    const collector = Logger.make((options) => {
+      if (options.logLevel === "Warn") warnings.push(String(options.message));
+    });
+    return Effect.gen(function* () {
+      const partyTracks = yield* PartyTracks;
+      const scope = yield* Scope.make();
+      const pushed = yield* partyTracks
+        .push(Stream.make(audio()))
+        .pipe(Scope.provide(scope));
+      yield* waitForTag(pushed.state.get, "Published");
+      env.sfu.respondOnce("/tracks/close", {
+        status: 200,
+        body: { errorCode: "close_track_error" }
+      });
+      yield* Scope.close(scope, Exit.void);
+      yield* advance(100);
+      expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(1);
+      expect(warnings).toEqual([]);
+      expect((yield* partyTracks.session.get)._tag).toBe("Open");
+    }).pipe(
+      Effect.provide(env.layer),
+      Effect.provide(Logger.layer([collector]))
+    );
+  });
+
+  it.effect(
+    "BUG-44 a negotiated close with per-track close_track_error does not replace the session",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const partyTracks = yield* PartyTracks;
+        const closing = yield* Scope.make();
+        const closingTrack = yield* partyTracks
+          .push(Stream.make(audio()))
+          .pipe(Scope.provide(closing));
+        const stayingTrack = yield* partyTracks.push(Stream.make(audio()));
+        yield* waitForTag(closingTrack.state.get, "Published");
+        yield* waitForTag(stayingTrack.state.get, "Published");
+        env.sfu.respondOnce("/tracks/close", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: false,
+            tracks: [{ mid: "0", errorCode: "close_track_error" }]
+          }
+        });
+        yield* Scope.close(closing, Exit.void);
+        yield* advance(20);
+        expect(env.peerConnections.created).toHaveLength(1);
+        expect(env.peerConnections.latest().signalingState).toBe("stable");
+        const later = yield* partyTracks.push(Stream.make(audio()));
+        const published = yield* waitForTag(later.state.get, "Published", 500);
+        expect(published.metadata.sessionId).toBe("session-0");
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-57 a failed push rolls back before it stops its transceivers",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.peerConnections.configure = (peerConnection) => {
+          peerConnection.onTransceiverStop = () => {
+            peerConnection.operations.push("stop");
+          };
+        };
+        env.sfu.respondOnce("/tracks/new", {
+          status: 503,
+          body: { errorCode: "temporarily_unavailable_error" }
+        });
+        const partyTracks = yield* PartyTracks;
+        const pushed = yield* partyTracks.push(Stream.make(audio()));
+        yield* waitForTag(pushed.state.get, "Published", 500);
+        const { operations } = env.peerConnections.latest();
+        const rollback = operations.indexOf("setLocalDescription:rollback");
+        const stop = operations.indexOf("stop");
+        expect(rollback).toBeGreaterThan(-1);
+        expect(stop).toBeGreaterThan(rollback);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect("BUG-34 a createOffer that does not end releases the queue", () => {
+    const env = makeTestEnvironment({ negotiationTimeout: "20 millis" });
+    return Effect.gen(function* () {
+      env.peerConnections.configure = (peerConnection) => {
+        if (env.peerConnections.created.length === 0) {
+          peerConnection.hangNext("createOffer");
+        }
+      };
+      const partyTracks = yield* PartyTracks;
+      const pushed = yield* partyTracks.push(Stream.make(audio()));
+      const published = yield* waitForTag(pushed.state.get, "Published", 500);
+      expect(published.metadata.sessionId).toBe("session-1");
+    }).pipe(Effect.provide(env.layer));
+  });
+
+  it.effect(
+    "BUG-34 a replaceTrack(null) that does not end does not block the close",
+    () => {
+      const env = makeTestEnvironment({ negotiationTimeout: "20 millis" });
+      return Effect.gen(function* () {
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        const pushed = yield* partyTracks
+          .push(Stream.make(audio()))
+          .pipe(Scope.provide(scope));
+        yield* waitForTag(pushed.state.get, "Published");
+        env.peerConnections
+          .latest()
+          .transceiver("0").sender.hangNextReplaceTrack = true;
+        yield* Scope.close(scope, Exit.void);
+        yield* advance(50);
+        expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(1);
+        expect(env.peerConnections.created).toHaveLength(1);
+        const later = yield* partyTracks.push(Stream.make(audio()));
+        const published = yield* waitForTag(later.state.get, "Published", 500);
+        expect(published.metadata.sessionId).toBe("session-0");
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
 });

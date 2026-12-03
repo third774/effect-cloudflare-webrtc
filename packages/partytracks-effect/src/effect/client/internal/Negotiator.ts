@@ -104,6 +104,18 @@ const trackError = (result: TrackResult, errorCode: string) =>
     errorDescription: result.errorDescription
   });
 
+/** A close response in which each failed track is already closed. */
+const onlyClosedTracks = (response: TracksResponse) =>
+  response.tracks !== undefined &&
+  response.tracks.some((track) => track.errorCode === "close_track_error") &&
+  response.tracks.every(
+    (track) =>
+      track.errorCode === undefined || track.errorCode === "close_track_error"
+  );
+
+const isCloseTrackError = (error: ApiError | NegotiationOutcomeUnknown) =>
+  error._tag === "ApiResponseError" && error.errorCode === "close_track_error";
+
 export const makeNegotiator = (options: {
   readonly api: RealtimeApi["Service"];
   readonly auth: SessionAuth;
@@ -122,9 +134,15 @@ export const makeNegotiator = (options: {
     const unknown = (step: string) => (cause: unknown) =>
       new NegotiationOutcomeUnknown({ step, cause });
 
-    /** A browser SDP call. A rejection leaves the state unknown. */
+    /** A browser SDP call. A rejection or a timeout leaves the state unknown. */
     const sdp = <A>(step: string, call: () => Promise<A>) =>
-      Effect.tryPromise({ try: call, catch: unknown(step) });
+      Effect.tryPromise({ try: call, catch: unknown(step) }).pipe(
+        Effect.timeoutOrElse({
+          duration: config.negotiationTimeout,
+          orElse: () =>
+            Effect.fail(unknown(step)(`The ${step} call did not end`))
+        })
+      );
 
     /** An API call that is part of an exchange. No response: state unknown. */
     const exchangeRequest =
@@ -242,14 +260,15 @@ export const makeNegotiator = (options: {
 
           const result = yield* Effect.result(exchange);
           if (result._tag === "Failure") {
-            for (const { transceiver } of added) transceiver.stop();
             yield* recover(result.failure);
+            for (const { transceiver } of added) transceiver.stop();
             for (const { entry } of added) {
               entry.completeUnsafe(Exit.fail(result.failure));
             }
             return;
           }
 
+          let sessionError: TrackError | undefined;
           for (const { entry, transceiver } of added) {
             const { mid } = transceiver;
             const trackResult = result.success.tracks?.find(
@@ -261,18 +280,24 @@ export const makeNegotiator = (options: {
               trackResult.errorCode !== undefined
             ) {
               transceiver.stop();
-              entry.completeUnsafe(
-                Exit.fail(
-                  trackError(
-                    trackResult ?? { trackName: entry.request.input.trackName },
-                    trackResult?.errorCode ?? "missing_result"
-                  )
-                )
+              const error = trackError(
+                trackResult ?? { trackName: entry.request.input.trackName },
+                trackResult?.errorCode ?? "missing_result"
               );
+              if (
+                sessionError === undefined &&
+                errorAction(error) === "ReplaceSession"
+              ) {
+                sessionError = error;
+              }
+              entry.completeUnsafe(Exit.fail(error));
               continue;
             }
             yield* publish("send", transceiver);
             entry.completeUnsafe(Exit.succeed({ transceiver, mid }));
+          }
+          if (sessionError !== undefined) {
+            yield* fail(unknown("tracks/new")(sessionError));
           }
         })
       )
@@ -333,6 +358,7 @@ export const makeNegotiator = (options: {
             return;
           }
 
+          let sessionError: TrackError | undefined;
           for (const entry of entries) {
             const { sessionId, trackName } = entry.request.input;
             const trackResult = result.success.tracks?.find(
@@ -342,14 +368,17 @@ export const makeNegotiator = (options: {
               trackResult === undefined ||
               trackResult.errorCode !== undefined
             ) {
-              entry.completeUnsafe(
-                Exit.fail(
-                  trackError(
-                    trackResult ?? { trackName, sessionId },
-                    trackResult?.errorCode ?? "missing_result"
-                  )
-                )
+              const error = trackError(
+                trackResult ?? { trackName, sessionId },
+                trackResult?.errorCode ?? "missing_result"
               );
+              if (
+                sessionError === undefined &&
+                errorAction(error) === "ReplaceSession"
+              ) {
+                sessionError = error;
+              }
+              entry.completeUnsafe(Exit.fail(error));
               continue;
             }
             const { mid } = trackResult;
@@ -373,6 +402,9 @@ export const makeNegotiator = (options: {
                 track: transceiver.receiver.track
               })
             );
+          }
+          if (sessionError !== undefined) {
+            yield* fail(unknown("tracks/new")(sessionError));
           }
         })
       )
@@ -417,9 +449,9 @@ export const makeNegotiator = (options: {
           for (const transceiver of closing) {
             if (transceiver === parked) {
               transceiver.direction = "inactive";
-              yield* Effect.promise(() =>
-                transceiver.sender.replaceTrack(null).catch(() => {})
-              );
+              yield* sdp("replaceTrack", () =>
+                transceiver.sender.replaceTrack(null)
+              ).pipe(Effect.catch(() => Effect.void));
             } else {
               transceiver.stop();
             }
@@ -440,6 +472,19 @@ export const makeNegotiator = (options: {
             const response = yield* api
               .closeTracks(auth, offer.sdp ?? "", mids)
               .pipe(exchangeRequest("tracks/close"));
+            if (
+              response.sessionDescription === undefined &&
+              onlyClosedTracks(response)
+            ) {
+              // The SFU says that the tracks are closed. Remove the local
+              // offer, so that the next negotiation starts from stable.
+              if (peerConnection.signalingState === "have-local-offer") {
+                yield* sdp("rollback", () =>
+                  peerConnection.setLocalDescription({ type: "rollback" })
+                ).pipe(Effect.catch(fail));
+              }
+              return;
+            }
             const answer = yield* answerOf("tracks/close", response);
             yield* sdp("setRemoteDescription", () =>
               peerConnection.setRemoteDescription(answer)
@@ -467,10 +512,13 @@ export const makeNegotiator = (options: {
           Effect.retry({
             schedule: config.trackRetry,
             times: closeRetries,
-            while: (error) => errorAction(error) === "Retry"
+            while: (error) =>
+              errorAction(error) === "Retry" && !isCloseTrackError(error)
           }),
           Effect.catch((error) =>
-            Effect.logWarning("A track was not closed on the SFU", error)
+            isCloseTrackError(error)
+              ? Effect.logDebug("The SFU says that the track is closed", error)
+              : Effect.logWarning("A track was not closed on the SFU", error)
           ),
           Effect.annotateLogs({ sessionId: auth.sessionId, mid }),
           Effect.forkIn(options.scope),
