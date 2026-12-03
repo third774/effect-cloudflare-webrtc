@@ -453,9 +453,6 @@ describe("Negotiation", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        env.peerConnections.configure = (peerConnection) => {
-          peerConnection.keepsMidOnRollback = true;
-        };
         env.sfu.respondOnce("/tracks/new", {
           status: 503,
           body: { errorCode: "temporarily_unavailable_error" }
@@ -467,12 +464,17 @@ describe("Negotiation", () => {
         yield* waitForTag(pushed.state.get, "Published", 1_000);
         const requests = env.sfu.requestsTo("/tracks/new");
         expect(requests).toHaveLength(2);
-        // The second attempt uses the same transceiver, and thus the same mid.
-        expect(requests[0]?.body).toMatchObject({ tracks: [{ mid: "0" }] });
-        expect(requests[1]?.body).toMatchObject({ tracks: [{ mid: "0" }] });
         const peerConnection = env.peerConnections.latest();
-        expect(peerConnection.allTransceivers).toHaveLength(1);
-        expect(peerConnection.allTransceivers[0]?.stopped).toBe(false);
+        // One transceiver, and it was never stopped.
+        expect(
+          peerConnection.operations.filter((op) => op === "addTransceiver")
+        ).toHaveLength(1);
+        const transceiver = peerConnection.allTransceivers[0];
+        expect(transceiver?.stopped).toBe(false);
+        // The retry reads the mid of the same transceiver after the new offer.
+        const mid = transceiver?.mid;
+        expect(mid).toEqual(expect.any(String));
+        expect(requests[1]?.body).toMatchObject({ tracks: [{ mid }] });
         expect(env.peerConnections.created).toHaveLength(1);
       }).pipe(Effect.provide(env.layer));
     }
@@ -483,9 +485,6 @@ describe("Negotiation", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        env.peerConnections.configure = (peerConnection) => {
-          peerConnection.keepsMidOnRollback = true;
-        };
         env.sfu.respondOnce("/tracks/new", {
           status: 503,
           body: { errorCode: "temporarily_unavailable_error" }

@@ -321,6 +321,9 @@ Changes that the caller can see:
 - A new option sets the JWT signing secret. The default is the SFU app token
   (Q-16b).
 - `lockSessionToInitiator` defaults to `true` in all environments (Q-16c).
+- A path after the prefix with an encoded `/` or `\`, a literal `\`, or a
+  `.` or `..` segment gets `400` with `errorCode: "partytracks_invalid_path"`.
+  This applies with and without the lock (BUG-54).
 
 ## 8. Migration from the RxJS API
 

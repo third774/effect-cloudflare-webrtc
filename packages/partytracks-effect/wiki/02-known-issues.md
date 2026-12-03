@@ -297,30 +297,34 @@ wiki. A separate check of the source confirmed each entry. "Probe" means that
 a test script outside the repository also showed the defect. Line numbers
 refer to commit `69879b2`. Paths are relative to `packages/partytracks-effect`.
 
-All entries are open. When you fix an entry, add "Fixed in `<commit>`" and the
-name of the test that covers it.
+Each fixed entry starts with "Fixed in `<commit>`" and the names of the tests
+that cover it. BUG-50 is deferred. BUG-56 was examined on a real SFU and is
+not a defect.
 
 ### Status of the Part 1 issues
 
-The review found that these Part 1 issues are not fully fixed. All other
-Part 1 issues are fixed, and each one has a test with its ID in the name.
+The review found that these Part 1 issues were not fully fixed. The Part 2
+entries in the last column completed them. All other Part 1 issues are fixed,
+and each one has a test with its ID in the name.
 
-| Issue                           | Status                                        | Open part                                     |
-| ------------------------------- | --------------------------------------------- | --------------------------------------------- |
-| BUG-07                          | Partly fixed                                  | BUG-37                                        |
-| BUG-11                          | Partly fixed                                  | BUG-35, BUG-36, BUG-39, BUG-52                |
-| BUG-14                          | Partly fixed                                  | BUG-40, BUG-52                                |
-| BUG-16                          | Not confirmed                                 | BUG-56                                        |
-| BUG-20                          | Partly fixed                                  | BUG-40, BUG-43, BUG-52                        |
-| BUG-21                          | Fixed, with a side effect                     | BUG-42                                        |
-| BUG-22                          | Partly fixed                                  | BUG-44, and the test gap in [Other](#other-1) |
-| BUG-24                          | Partly fixed                                  | BUG-47                                        |
-| BUG-29                          | Fixed in the Effect API, not in the plain API | BUG-50, BUG-51                                |
-| Other: queue with no time limit | Not fixed                                     | BUG-34                                        |
+| Issue                           | Status                                                     | Completed by                                   |
+| ------------------------------- | ---------------------------------------------------------- | ---------------------------------------------- |
+| BUG-07                          | Fixed                                                      | BUG-37                                         |
+| BUG-11                          | Fixed                                                      | BUG-35, BUG-36, BUG-39, BUG-52                 |
+| BUG-14                          | Fixed                                                      | BUG-40, BUG-52                                 |
+| BUG-16                          | Not a defect (live test on a real SFU)                     | BUG-56                                         |
+| BUG-20                          | Fixed                                                      | BUG-40, BUG-43, BUG-52                         |
+| BUG-21                          | Fixed, and the side effect is removed                      | BUG-42                                         |
+| BUG-22                          | Fixed                                                      | BUG-44, and the tests in [Other](#other-1)     |
+| BUG-24                          | Fixed                                                      | BUG-47                                         |
+| BUG-29                          | Fixed, except a plain input that changes back to undefined | BUG-51. The rest is BUG-50, which is deferred. |
+| Other: queue with no time limit | Fixed                                                      | BUG-34                                         |
 
 ### Effect client: session and API
 
 #### BUG-34 The request time limit does not include the response body (Sure, probe)
+
+Fixed in `6efc6e3` (the response body) and `2d73d86` (the browser SDP calls and `replaceTrack(null)`). Tests: `BUG-34 a createOffer that does not end releases the queue`, `BUG-34 a replaceTrack(null) that does not end does not block the close`, `BUG-34 a response body that does not end times out`, `BUG-34 a slow body inside the time limit succeeds`.
 
 `src/effect/client/RealtimeApi.ts:182-202`: `Effect.timeoutOrElse` wraps
 only `client.execute`. The body is read later, at `:205`, with no time limit.
@@ -333,9 +337,6 @@ later pushes, pulls, updates, and closes of that session stop. The session is
 not replaced, because no error occurs. 04 says that each API request has a
 time limit.
 
-The test at `src/tests/RealtimeApi.test.ts:253-263` covers only a request
-that gets no headers.
-
 Also (Hazard): the browser calls `sdp(...)` (`Negotiator.ts:126-127`) and
 `replaceTrack(null)` (`Negotiator.ts:420-422`) run in the queue with no time
 limit.
@@ -343,6 +344,8 @@ limit.
 Related: Part 1, Other (the queue has no time limit).
 
 #### BUG-35 Session creation does not use the error table (Sure, probe)
+
+Fixed in `215aab3`. Tests: `BUG-35 a 503 of sessions/new is tried again`, `BUG-35 a not_found of the ICE server request gives Failed`, `BUG-35 after Failed and the idle time, a new push starts a new session`, `BUG-35 an unauthorized sessions/new gives Failed`.
 
 `src/effect/client/internal/Session.ts:254-261` changes each `ApiError` to a
 session end with `stable: false`. The retry at `:292-301` uses only the
@@ -363,6 +366,8 @@ Related: BUG-11.
 
 #### BUG-36 A failed session does not reach the pushes and pulls (Sure)
 
+Fixed in `c20c18c`. Tests: `BUG-36 a pull fails when the session fails`, `BUG-36 a push fails when the session fails`, `BUG-36 pushStream and pullStream fail when the session fails`.
+
 When the session state is `Failed`, `src/effect/client/PartyTracks.ts:252-260`
 changes it to `Option.none()`, the same value as "no session yet". Each push
 and pull stays in `WaitingForSession` forever. `pushStream` and `pullStream`
@@ -375,6 +380,8 @@ new session is made.
 Related: BUG-11, BUG-35.
 
 #### BUG-37 Session stability is not measured as one connected period (Sure)
+
+Fixed in `215aab3`. Tests: `BUG-37 a session connected for sessionStableAfter is stable`, `BUG-37 a session that connects and disconnects is not stable`.
 
 `src/effect/client/internal/Session.ts:194-197` sets `connectedAt` at the
 first `connected` state and never resets it. `stable` (`:242-248`) is the
@@ -396,6 +403,8 @@ Related: BUG-07.
 
 #### BUG-38 State streams do not drop old values (Sure, probe)
 
+Fixed in `3421adb` (the public streams) and `3c47efe` (the internal streams). Tests: `BUG-38 a fast consumer gets each value`, `BUG-38 a slow consumer gets the newest value`, `BUG-38 pushed.metadata does not give the metadata of a replaced session to a slow consumer`.
+
 `src/effect/client/Subscribable.ts:17` gives `SubscriptionRef.changes` with
 no change. In Effect 4.2.0, `SubscriptionRef` uses
 `PubSub.unbounded({ replay: 1 })`. Each subscriber has its own queue with no
@@ -414,6 +423,8 @@ with a slow consumer got all of the values `[0, 1, 2, 3, 4, 5]`.
 
 #### BUG-39 A per-track `ReplaceSession` error stops the track forever (Sure, probe)
 
+Fixed in `2d73d86`. Tests: `BUG-39 a per-track invalid_session_description of a pull replaces the session`, `BUG-39 a per-track session_error of a push replaces the session`.
+
 `src/effect/client/internal/Negotiator.ts:258-272` (push) and `:341-353`
 (pull) fail only the request entry with a `TrackError`. They do not call
 `fail`, so the session is not replaced. `errorAction.ts:66-67` maps a
@@ -428,6 +439,8 @@ and 1 `tracks/new`.
 Related: BUG-11.
 
 #### BUG-40 `setSendEncodings` and `setPreferredRid` are lost during `Negotiating` (Sure, probe)
+
+Fixed in `3c47efe` and `b07384c` (the core), and `6424130` (the React hooks). Tests: `BUG-40 BUG-42 closing a pull during the late update does not wait for tracks/update`, `BUG-40 BUG-42 closing a push during the late apply does not wait for setParameters`, `BUG-40 setPreferredRid during Negotiating is applied`, `BUG-40 setSendEncodings during Negotiating is applied`, `BUG-40 usePushedTrack and usePulledTrack apply a change during negotiation`, `BUG-40 usePushedTrack keeps the value before a failed call as applied`, `BUG-40 usePushedTrack sends a new value after a failed call`.
 
 A push attempt reads `encodings` when it starts (`PartyTracks.ts:333`).
 `published` is set only after the negotiation (`:337-340`).
@@ -450,6 +463,8 @@ Related: BUG-14, BUG-20.
 
 #### BUG-41 `Failed` is not final for push and pull (Sure)
 
+Fixed in `c20c18c`. Tests: `BUG-41 a failed pull is not requested again after a reconnect`, `BUG-41 a failed push is not sent again after a reconnect`.
+
 04 says that `Failed` means "no more attempts are made". But `publishOn` and
 `pullOn` set `Failed` (`PartyTracks.ts:383`, `:513-518`) and return normally.
 The `publisher` (`:395-405`) and `puller` (`:527-540`) fibers stay subscribed
@@ -462,6 +477,8 @@ first `Failed`, so they hide the defect. Code that reads `state` directly
 sees it.
 
 #### BUG-42 Push and pull acquisition cannot be interrupted (Sure, probe)
+
+Fixed in `20112e1`. Tests: `BUG-42 a pull interrupted after the request is sent is closed when the response arrives`, `BUG-42 a push interrupted after the request is sent is closed when the response arrives`, `BUG-42 a push interrupted before the batch is sent is not sent`, `BUG-42 a push starts on the new session without a wait for the old request`, `BUG-42 closing a pull during negotiation does not wait for the response`, `BUG-42 closing a push during negotiation does not wait for the response`, `BUG-42 React Strict Mode on an open session sends one track`.
 
 `PartyTracks.ts:329-336` (push) and `src/effect/client/internal/Session.ts:148-151`
 (pull) put `negotiator.push` and `negotiator.pull` in the acquire step of
@@ -493,6 +510,8 @@ Related: BUG-21.
 
 #### BUG-43 The RID of a shared pull is lost on reconnect (Sure)
 
+Fixed in `3c47efe`. Tests: `BUG-43 a new pull of the same track after the last close sends its own request`, `BUG-43 the shared RID is used after a reconnect`.
+
 04 says that, for pulls of the same track, the last `setPreferredRid` call of
 any pull sets the layer. But each pull handle has its own `preferredRid`
 `Ref` (`PartyTracks.ts:459`). On a new session, the first handle that gets
@@ -512,6 +531,8 @@ Related: BUG-19, BUG-20.
 
 #### BUG-44 `close_track_error` is not handled as Q-08 says (Sure)
 
+Fixed in `2d73d86`. Tests: `BUG-44 a close_track_error response is not tried again`, `BUG-44 a negotiated close with per-track close_track_error does not replace the session`.
+
 The Q-08 table says that `close_track_error` means "The track is closed. No
 error." The code has no entry for this code (`src/effect/client/internal/errorAction.ts:26-43`),
 so the default `"Retry"` applies (`:50`):
@@ -530,6 +551,8 @@ Related: BUG-22.
 
 #### BUG-45 The retry attempt count and the waiting state can be wrong (Sure)
 
+Fixed in `c20c18c`. Tests: `BUG-45 a push waits for the session when its track arrives during Connecting`, `BUG-45 the attempt count starts again on a new session`, `BUG-45 the attempt count starts again on new metadata`.
+
 - `attempts` (`PartyTracks.ts:298`, `:467`) is reset only after a success
   (`:348`, `:483`). It is not reset when the session or the pull target
   changes. Each `Effect.retry` (`:375-378`, `:509-512`) starts its schedule
@@ -543,6 +566,8 @@ Related: BUG-22.
 
 #### BUG-46 The wait for sent data polls up to every 500 ms, not 100 ms (Sure)
 
+Fixed in `c20c18c`. Test: `BUG-46 PUSH-06 the data poll interval is 100 ms at most`.
+
 PUSH-06 in 01 says that the interval grows to a maximum of 100 ms.
 `PartyTracks.ts:279` uses a maximum of 500 ms. No decision in this wiki
 records the change. `Published` can come up to about 500 ms after the track
@@ -553,6 +578,8 @@ Related: BUG-13.
 ### Effect client: devices
 
 #### BUG-47 Deprioritizing the preferred device has no effect (Sure)
+
+Fixed in `83c8d4a`. Tests: `BUG-47 a device list change does not go back to a failed preferred device`, `BUG-47 a preferred device that failed is ranked after the other devices`, `BUG-47 a request with no device constraint does not select a deprioritized device`, `BUG-47 selecting a failed device again makes it first`.
 
 `src/effect/client/DevicePreferences.ts:220-226`: `deprioritize` adds the
 device to `deprioritized` but keeps it in `preferred`.
@@ -573,6 +600,8 @@ Related: BUG-24, BUG-30.
 
 #### BUG-48 `resilientTrack` can acquire the same device again with no limit (Hazard)
 
+Fixed in `3b9c848`. Tests: `BUG-48 a device that mutes after a long time is acquired again`, `BUG-48 a device that mutes again and again fails over`.
+
 `src/effect/client/ResilientTrack.ts:217-218`:
 `while (outcome === "again") outcome = yield* attempt(device, list)` has no
 limit and no delay, and the device is not added to `tried`. `"again"` comes
@@ -588,6 +617,8 @@ over and `onDeviceFailure` is never called. Each cycle gives a new
 Related: BUG-30.
 
 #### BUG-49 A screen share with no audio does not always disable the source when it ends (Sure, probe)
+
+Fixed in `ee17f48`. Test: `BUG-49 a screen share with no audio disables the source when it ends`.
 
 `src/effect/client/Screenshare.ts:156-161`: when the capture has no audio
 track, the audio content is `capture.pipe(Stream.switchMap(() => fallbackAudio))`.
@@ -639,6 +670,8 @@ Related: BUG-29.
 
 #### BUG-51 `AudioSink.dispose()` in the plain API does not close the attachments (Sure, probe)
 
+Fixed in `9bbe95d`. Tests: `BUG-51 attach after dispose does nothing`, `BUG-51 attach and dispose before the handle is ready do nothing`, `BUG-51 detach after dispose does not change the element`, `BUG-51 dispose closes the attachments`, `BUG-51 dispose closes the transforms`, `BUG-51 the Effect AudioSink does not write to the element after its scope closes`.
+
 `src/client/sources.ts:450-466`: each `attach` makes its own root scope with
 `Scope.make()`. That scope is not a child of the sink scope.
 `dispose()` (`:278-287`) closes only the sink scope. The attach fiber and
@@ -660,6 +693,8 @@ Related: BUG-29.
 
 #### BUG-52 The React hooks drop setter errors (Sure)
 
+Fixed in `6424130`. Tests: `BUG-52 a failed setPreferredRid is logged`, `BUG-52 a failed setSendEncodings is logged`.
+
 `src/react/index.ts:84-85` (`setSendEncodings`) and `:145-146`
 (`setPreferredRid`) end with `.catch(() => {})` and the comment "The error is
 in the log of the client." Nothing logs these errors: the plain methods
@@ -671,6 +706,8 @@ Related: BUG-11, BUG-14, BUG-20.
 
 #### BUG-53 `usePulledTrack` cannot clear `preferredRid` (Sure)
 
+Fixed in `6424130`. Tests: `BUG-53 usePulledTrack clears preferredRid`, `BUG-53 usePulledTrack sends nothing when preferredRid starts undefined`.
+
 `src/react/index.ts:136-143` returns early when `preferredRid` is
 `undefined`. A change from `"h"` to `undefined` sends nothing, so the SFU
 stays on `"h"`. The value is also used after each re-pull
@@ -680,6 +717,8 @@ preference (`src/tests/Pull.test.ts:250`), but the hook never sends it.
 ### Server
 
 #### BUG-54 The session lock examines only the first path segment (Hazard)
+
+Fixed in `70c1dd3`. Tests: `BUG-54 a path with a dot segment is refused`, `BUG-54 a path with an encoded backslash is refused`, `BUG-54 a path with an encoded slash is refused`, `BUG-54 the paths of the client pass`.
 
 `src/server/routePartyTracksRequest.ts:275` reads the `sessionId` from the
 first segment after `/sessions/`. The token is compared with that value only
@@ -701,6 +740,8 @@ Related: BUG-32.
 ### Observability
 
 #### BUG-55 The spans, log annotations, and logs of 04 and Q-12 are missing (Sure)
+
+Fixed in `939378f`. Tests: `BUG-55 a device acquisition makes the span of 04`, `BUG-55 a pull makes the span of 04`, `BUG-55 a push makes the spans of 04`, `BUG-55 a Retrying push logs its error`, `BUG-55 Q-12 an auth redirect with no handler is logged`, `BUG-55 the logs of a push have sessionId and trackName`.
 
 - 04 lists the spans `partytracks.session`, `partytracks.push`,
   `partytracks.pull`, `partytracks.negotiate`, and `partytracks.acquire`. The
@@ -734,8 +775,13 @@ offer.
 not examine a batch with more than one. A transceiver that is stopped this way
 is in the next offer with port 0, so the next push offer has rejected media
 sections that are not in its request. The SFU behavior for this offer is not
-known. No test covers it: CLOSE-04 (`src/tests/Push.test.ts:359-402`) closes
-one track.
+known.
+
+Result: not a defect. The live test "BUG-56 two last tracks in one batch"
+(`live/run.ts`, `81147ab`) closes two last tracks in one batch in Chromium,
+Firefox, and WebKit. The SFU accepts one `tracks/close` with `force: true` and
+both mids. The next push is `Published` on the same session, and a second page
+gets its data.
 
 Related: BUG-16.
 
@@ -750,11 +796,14 @@ engine.
 
 ### Other
 
-- No test covers a negotiated close that is rolled back and tried again.
-  `src/tests/Negotiation.test.ts:252-277` (BUG-22) has one track, so it tests
-  only the `force: true` path. A test needs two tracks: close one, and let
-  the SFU answer one time with `503 temporarily_unavailable_error`.
+- A negotiated close that is rolled back and tried again had no test. Two
+  tests cover it now, and both pass with no code change:
+  - `BUG-22 a negotiated close that the SFU refuses one time is tried again`
+    (`src/tests/Negotiation.test.ts`, `2d73d86`).
+  - The live test "BUG-22 a close refused one time" (`live/run.ts`,
+    `81147ab`), in Chromium, Firefox, and WebKit.
 - `errorAction.ts:42` maps `partytracks_session_token_invalid` to
   `ReplaceSession`, and `src/tests/errorAction.test.ts:90-100` tests this.
-  The Q-08 table says that a `401` from the proxy route (session token) gives
-  `Failed`. It was not examined if Q-16a changes this.
+  This is correct: the usual cause is an expired token, and a new session
+  gets a new token. The Q-08 row "`401` from the proxy route" in 06 now says
+  this.

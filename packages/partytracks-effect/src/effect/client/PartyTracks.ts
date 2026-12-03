@@ -431,18 +431,30 @@ const make = (config?: PartyTracksConfig) =>
 
         const publishOnce = (session: ActiveSession, first: MediaStreamTrack) =>
           Effect.gen(function* () {
+            yield* Effect.annotateCurrentSpan({
+              sessionId: session.auth.sessionId,
+              trackName
+            });
             yield* setState({ _tag: "Negotiating" });
             const current = yield* SubscriptionRef.get(latestTrack);
             const sentEncodings = yield* Ref.get(encodings);
-            const { transceiver } = yield* session.negotiator.push({
+            const { transceiver, mid } = yield* session.negotiator.push({
               trackName,
               track: Option.getOrElse(current, () => first),
               sendEncodings: sentEncodings,
               onRetry: (error, attempt) =>
                 Ref.set(attempts, attempt).pipe(
-                  Effect.andThen(setState({ _tag: "Retrying", error, attempt }))
+                  Effect.andThen(
+                    setState({ _tag: "Retrying", error, attempt })
+                  ),
+                  Effect.andThen(
+                    Effect.logInfo("The push is tried again", error).pipe(
+                      Effect.annotateLogs({ trackName })
+                    )
+                  )
                 )
             });
+            yield* Effect.annotateCurrentSpan({ mid });
             yield* encodingsLock.withPermit(
               Effect.gen(function* () {
                 yield* Effect.acquireRelease(
@@ -482,7 +494,14 @@ const make = (config?: PartyTracksConfig) =>
               }
             });
             return yield* Effect.never;
-          }).pipe(Effect.scoped);
+          }).pipe(
+            Effect.annotateLogs({
+              sessionId: session.auth.sessionId,
+              trackName
+            }),
+            Effect.scoped,
+            Effect.withSpan("partytracks.push")
+          );
 
         const publishOn = (session: ActiveSession): Effect.Effect<boolean> =>
           Effect.gen(function* () {
@@ -494,7 +513,19 @@ const make = (config?: PartyTracksConfig) =>
                 error._tag === "TrackError" && errorAction(error) === "Retry"
                   ? Ref.updateAndGet(attempts, (n) => n + 1).pipe(
                       Effect.flatMap((attempt) =>
-                        setState({ _tag: "Retrying", error, attempt })
+                        setState({ _tag: "Retrying", error, attempt }).pipe(
+                          Effect.andThen(
+                            Effect.logInfo(
+                              "The push is tried again",
+                              error
+                            ).pipe(
+                              Effect.annotateLogs({
+                                sessionId: session.auth.sessionId,
+                                trackName
+                              })
+                            )
+                          )
+                        )
                       )
                     )
                   : Effect.void
@@ -635,6 +666,10 @@ const make = (config?: PartyTracksConfig) =>
 
         const pullOnce = (session: ActiveSession, target: TrackMetadata) =>
           Effect.gen(function* () {
+            yield* Effect.annotateCurrentSpan({
+              sessionId: target.sessionId,
+              trackName: target.trackName
+            });
             yield* setState({ _tag: "Negotiating", metadata: target });
             yield* ridLock.withPermit(useRid(target));
             const key = ridKey(target);
@@ -644,6 +679,7 @@ const make = (config?: PartyTracksConfig) =>
               trackName: target.trackName,
               preferredRid: sentRid
             });
+            yield* Effect.annotateCurrentSpan({ mid });
             yield* ridLock.withPermit(
               Effect.gen(function* () {
                 yield* Effect.acquireRelease(
@@ -685,7 +721,14 @@ const make = (config?: PartyTracksConfig) =>
               transceiver
             });
             return yield* Effect.never;
-          }).pipe(Effect.scoped);
+          }).pipe(
+            Effect.annotateLogs({
+              sessionId: target.sessionId,
+              trackName: target.trackName
+            }),
+            Effect.scoped,
+            Effect.withSpan("partytracks.pull")
+          );
 
         const pullOn = (
           session: ActiveSession,
@@ -703,7 +746,19 @@ const make = (config?: PartyTracksConfig) =>
                           metadata: target,
                           error,
                           attempt
-                        })
+                        }).pipe(
+                          Effect.andThen(
+                            Effect.logInfo(
+                              "The pull is tried again",
+                              error
+                            ).pipe(
+                              Effect.annotateLogs({
+                                sessionId: target.sessionId,
+                                trackName: target.trackName
+                              })
+                            )
+                          )
+                        )
                       )
                     )
                   : Effect.void

@@ -258,11 +258,6 @@ export class FakePeerConnection
    * it to test the wait for a stable state.
    */
   stabilizes = true;
-  /**
-   * When `true`, a rollback keeps the `mid` that the offer gave. A browser
-   * keeps it, and the next offer uses the same media section.
-   */
-  keepsMidOnRollback = false;
   private transceivers: FakeTransceiver[] = [];
   private nextMid = 0;
   private midsOfPendingOffer: FakeTransceiver[] = [];
@@ -438,10 +433,8 @@ export class FakePeerConnection
         this.negotiationCompleted();
         break;
       case "rollback":
-        if (!this.keepsMidOnRollback) {
-          for (const transceiver of this.midsOfPendingOffer) {
-            transceiver.mid = null;
-          }
+        for (const transceiver of this.midsOfPendingOffer) {
+          transceiver.mid = null;
         }
         this.midsOfPendingOffer = [];
         this.setSignalingState("stable");

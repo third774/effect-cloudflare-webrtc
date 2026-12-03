@@ -106,7 +106,11 @@ promise to the core.
 A `Stream` consumer that is slow can receive an old track from a buffer. For
 state, the rule is: **latest wins**. Each state stream must use replay of 1
 and a sliding buffer of 1. A queue of old `MediaStreamTrack` values must not
-be possible. `SubscriptionRef` gives this property directly.
+be possible. `SubscriptionRef` gives replay of 1, but it does not limit the
+queue of each subscriber: in Effect 4, `SubscriptionRef.changes` is an
+unbounded `PubSub` with replay 1. Thus each state stream adds
+`Stream.buffer({ capacity: 1, strategy: "sliding" })`. The helper
+`latestChanges` in `Subscribable.ts` does this (BUG-38).
 
 ### RISK-3 Finalizers that need the network
 
