@@ -187,6 +187,47 @@ describe("plain createPartyTracks", () => {
     expect(peerConnections.latest().signalingState).toBe("closed");
   });
 
+  it("BUG-52 a failed setSendEncodings is logged", async () => {
+    const entries: LogEntry[] = [];
+    const { peerConnections, partyTracks } = client({
+      logger: (entry) => entries.push(entry)
+    });
+    const pushed = partyTracks.push(audio());
+    await until(() => pushed.metadata.get());
+    const { sender } = peerConnections.latest().transceiver("0");
+    entries.length = 0;
+
+    sender.failNext = new Error("setParameters failed");
+    await expect(
+      pushed.setSendEncodings([{ maxBitrate: 100 }])
+    ).rejects.toMatchObject({ _tag: "SenderError" });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.level).toBe("warn");
+  });
+
+  it("BUG-52 a failed setPreferredRid is logged", async () => {
+    const entries: LogEntry[] = [];
+    const { sfu, partyTracks } = client({
+      logger: (entry) => entries.push(entry)
+    });
+    const pulled = partyTracks.pull(remote("camera"));
+    await until(() => pulled.track.get());
+    entries.length = 0;
+
+    sfu.respondOnce("/tracks/update", {
+      status: 200,
+      body: {
+        tracks: [{ mid: "0", errorCode: "update_track_error" }]
+      }
+    });
+    await expect(pulled.setPreferredRid("l")).rejects.toMatchObject({
+      _tag: "TrackError",
+      errorCode: "update_track_error"
+    });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.level).toBe("warn");
+  });
+
   it("LOG-01 LOG-02 Q-15 the logger option gets the logs of the level and above", async () => {
     const entries: LogEntry[] = [];
     const { sfu, partyTracks } = client({
