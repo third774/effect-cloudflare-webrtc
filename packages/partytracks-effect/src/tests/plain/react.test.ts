@@ -178,6 +178,28 @@ describe("React hooks", () => {
     await until(() => sfu.requestsTo("/tracks/close").length === 2);
   });
 
+  it("BUG-42 React Strict Mode on an open session sends one track", async () => {
+    const { sfu, partyTracks } = client();
+    const first = new FakeMediaStreamTrack("audio");
+    const opened = renderHook(() => usePushedTrack(partyTracks, first));
+    await settle(() => opened.result.current.metadata);
+    expect(sfu.requestsTo("/tracks/new")).toHaveLength(1);
+
+    const second = new FakeMediaStreamTrack("audio");
+    function Publisher() {
+      usePushedTrack(partyTracks, second);
+      return null;
+    }
+    render(createElement(StrictMode, null, createElement(Publisher)));
+    await act(() => sleep(50));
+    const requests = sfu.requestsTo("/tracks/new");
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.body).toMatchObject({
+      tracks: [{ location: "local" }]
+    });
+    expect(sfu.requestsTo("/tracks/close")).toHaveLength(0);
+  });
+
   it("Q-04 React Strict Mode causes one negotiation and no close", async () => {
     const { sfu, partyTracks } = client();
     const track = new FakeMediaStreamTrack("audio");
