@@ -44,10 +44,18 @@ export interface PartyTracksConfig {
    */
   readonly iceDisconnectedTimeout?: Duration.Input;
   /**
-   * The time limit of each API request and of the wait for a stable
+   * The time limit of each API request except a pull (see `pullTimeout`),
+   * of each browser SDP call and of the wait for a stable
    * signaling state. Default: 5 s.
    */
   readonly negotiationTimeout?: Duration.Input;
+  /**
+   * The time limit of a request that pulls remote tracks. The SFU answers
+   * it only when each remote track has media, or when it stops waiting for
+   * the media, which takes about 8 s. A pull request that runs out of time
+   * replaces the session. Default: 15 s.
+   */
+  readonly pullTimeout?: Duration.Input;
   /** The maximum number of tracks in one request. Default: 32. */
   readonly maxBatchSize?: number;
   /**
@@ -84,6 +92,7 @@ export interface ResolvedConfig {
   readonly trackRetry: RetrySchedule;
   readonly iceDisconnectedTimeout: Duration.Duration;
   readonly negotiationTimeout: Duration.Duration;
+  readonly pullTimeout: Duration.Duration;
   readonly maxBatchSize: number;
   readonly sessionIdleTimeout: Duration.Duration;
   readonly sessionStableAfter: Duration.Duration;
@@ -118,6 +127,7 @@ export function resolveConfig(config: PartyTracksConfig = {}): ResolvedConfig {
       config.negotiationTimeout,
       Duration.seconds(5)
     ),
+    pullTimeout: duration(config.pullTimeout, Duration.seconds(15)),
     maxBatchSize: Math.min(64, Math.max(1, config.maxBatchSize ?? 32)),
     sessionIdleTimeout: duration(
       config.sessionIdleTimeout,

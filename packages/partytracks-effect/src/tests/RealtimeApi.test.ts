@@ -294,6 +294,57 @@ describe("RealtimeApi", () => {
     )
   );
 
+  it.effect(
+    "BUG-58 a pull request waits 15 s, longer than the SFU waits for media",
+    () =>
+      withApi((api, sfu) =>
+        Effect.gen(function* () {
+          sfu.respondOnce("/tracks/new", "hang");
+          const fiber = yield* Effect.forkChild(
+            Effect.flip(api.pullTracks(session, []))
+          );
+          yield* TestClock.adjust("14 seconds");
+          expect(fiber.pollUnsafe()).toBeUndefined();
+          yield* TestClock.adjust("1 second");
+          const error = yield* Fiber.join(fiber);
+          expect(error).toMatchObject({
+            _tag: "ApiTransportError",
+            cause: "The request timed out"
+          });
+        })
+      )
+  );
+
+  it.effect("BUG-58 pullTimeout sets the time limit of a pull request", () =>
+    withApi(
+      (api, sfu) =>
+        Effect.gen(function* () {
+          sfu.respondOnce("/tracks/new", "hang");
+          const fiber = yield* Effect.forkChild(
+            Effect.flip(api.pullTracks(session, []))
+          );
+          yield* TestClock.adjust("2 seconds");
+          const error = yield* Fiber.join(fiber);
+          expect(error._tag).toBe("ApiTransportError");
+        }),
+      { pullTimeout: "2 seconds" }
+    )
+  );
+
+  it.effect("BUG-58 a push request keeps the time limit of 5 s", () =>
+    withApi((api, sfu) =>
+      Effect.gen(function* () {
+        sfu.respondOnce("/tracks/new", "hang");
+        const fiber = yield* Effect.forkChild(
+          Effect.flip(api.pushTracks(session, "{}", []))
+        );
+        yield* TestClock.adjust("5 seconds");
+        const error = yield* Fiber.join(fiber);
+        expect(error._tag).toBe("ApiTransportError");
+      })
+    )
+  );
+
   it.effect("Q-16a the session token is sent in a header", () =>
     withApi((api, sfu) =>
       Effect.gen(function* () {

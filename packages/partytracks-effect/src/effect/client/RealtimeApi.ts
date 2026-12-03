@@ -24,6 +24,8 @@ import {
   TracksResponse
 } from "./internal/schemas";
 
+import type * as Duration from "effect/Duration";
+
 import type { PartyTracksConfig } from "./Config";
 import type { ApiError } from "./Errors";
 
@@ -156,6 +158,8 @@ const make = (config?: PartyTracksConfig) =>
       options: {
         readonly body?: unknown;
         readonly session?: SessionAuth;
+        /** Default: `negotiationTimeout`. */
+        readonly timeout?: Duration.Duration;
       } = {}
     ): Effect.Effect<S["Type"], ApiError> =>
       Effect.gen(function* () {
@@ -192,7 +196,7 @@ const make = (config?: PartyTracksConfig) =>
           return { status: response.status, body };
         }).pipe(
           Effect.timeoutOrElse({
-            duration: resolved.negotiationTimeout,
+            duration: options.timeout ?? resolved.negotiationTimeout,
             orElse: () =>
               Effect.fail(
                 new ApiTransportError({
@@ -292,7 +296,8 @@ const make = (config?: PartyTracksConfig) =>
       pullTracks: (session, tracks) =>
         request("POST", sessionPath(session, "/tracks/new"), TracksResponse, {
           session,
-          body: { tracks: tracks.map(pullTrackBody) }
+          body: { tracks: tracks.map(pullTrackBody) },
+          timeout: resolved.pullTimeout
         }),
       renegotiate: (session, answer) =>
         request("PUT", sessionPath(session, "/renegotiate"), EmptyResponse, {

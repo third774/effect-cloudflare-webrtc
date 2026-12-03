@@ -818,6 +818,31 @@ then refuses each later offer of the session. The fix tries the exchange
 again inside the batch with the same transceivers, at most 3 times. After
 the last retry, or after a `Fail` error, the session is replaced.
 
+#### BUG-58 A pull of a track with no media replaces the session (Sure, probe)
+
+Fixed with the new option `pullTimeout` (default 15 s). Tests: `BUG-58 a
+pull request waits 15 s, longer than the SFU waits for media`, `BUG-58
+pullTimeout sets the time limit of a pull request`, `BUG-58 a push request
+keeps the time limit of 5 s`.
+
+Found in the app `effect-cloudflare-realtime`: a participant announced a
+track that did not exist. Each tab that pulled the track lost its session.
+
+The SFU answers a pull `tracks/new` only when each remote track has media,
+or when it stops waiting for the media. On the real SFU, a pull of the
+session `fake` was answered after 8.2 s and 8.3 s, with
+`empty_track_error`. A pull of an unknown session of 64 hex digits took
+2.0 s, and a pull of a missing track of a real session took 0.2 s, both
+with `not_found_track_error`.
+
+Each request had the time limit `negotiationTimeout` (5 s,
+`RealtimeApi.ts`). The slow pull failed with `ApiTransportError`, which is
+`NegotiationOutcomeUnknown` (Q-24), and the session was replaced. All
+pushes and pulls of the session started again.
+
+A pull request now has its own time limit, `pullTimeout`. The other
+requests keep `negotiationTimeout`.
+
 ### Other
 
 - A negotiated close that is rolled back and tried again had no test. Two

@@ -177,8 +177,10 @@ interface PartyTracksConfig {
   readonly trackRetry?: Schedule.Schedule<unknown, unknown>;
   /** Default: 7 s (SESS-09). */
   readonly iceDisconnectedTimeout?: Duration.Input;
-  /** The time limit of each API request and of the wait for a stable signaling state. Default: 5 s. */
+  /** The time limit of each API request except a pull, of each browser SDP call, and of the wait for a stable signaling state. Default: 5 s. */
   readonly negotiationTimeout?: Duration.Input;
+  /** The time limit of a request that pulls remote tracks. The SFU waits for the media of each track first, about 8 s at most. Default: 15 s (BUG-58). */
+  readonly pullTimeout?: Duration.Input;
   /** Default: 32 (NEG-03). The SFU limit is 64. */
   readonly maxBatchSize?: number;
   /** How long the session stays open after the last push or pull closes. Default: 5 s (Q-05). */
