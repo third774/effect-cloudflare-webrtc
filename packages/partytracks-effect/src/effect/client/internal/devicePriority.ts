@@ -18,21 +18,28 @@ const isUnlikely = (device: MediaDeviceInfo) => {
 /**
  * The sequence in which the devices are tried: the preferred device, then
  * the other devices, then the deprioritized devices, then the virtual
- * devices. Devices of one group keep their sequence.
+ * devices. A deprioritized device goes after the other devices, also when it
+ * is the preferred device. Devices of one group keep their sequence.
  */
 export function sortByPriority(
   devices: ReadonlyArray<MediaDeviceInfo>,
   preferred: DeviceReference | undefined,
   deprioritized: ReadonlyArray<DeviceReference>
 ): ReadonlyArray<MediaDeviceInfo> {
-  const rank = (device: MediaDeviceInfo) =>
-    preferred !== undefined && matchesDevice(preferred, device)
-      ? 0
-      : isUnlikely(device)
-        ? 3
-        : deprioritized.some((item) => matchesDevice(item, device))
-          ? 2
-          : 1;
+  const rank = (device: MediaDeviceInfo) => {
+    const isDeprioritized = deprioritized.some((item) =>
+      matchesDevice(item, device)
+    );
+    if (
+      !isDeprioritized &&
+      preferred !== undefined &&
+      matchesDevice(preferred, device)
+    ) {
+      return 0;
+    }
+    if (isUnlikely(device)) return 3;
+    return isDeprioritized ? 2 : 1;
+  };
   return devices
     .map((device, index) => ({ device, index, rank: rank(device) }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
