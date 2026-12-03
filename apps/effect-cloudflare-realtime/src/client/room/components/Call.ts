@@ -172,7 +172,10 @@ const CallDef = Html.component({
   }),
   model: CallModel,
   message: CallMessage,
-  events: CallEvents
+  events: CallEvents,
+  // The call's state belongs to its connection, so each call starts from
+  // `init`, also after Back or a reload.
+  restore: false
 })
 
 // One tile on the stage: a participant's camera, or a screen they share.

@@ -81,16 +81,22 @@ export class SelectDevice extends Command.Service<SelectDevice>()("rooms/SelectD
 
 const isDisplayName = Schema.is(DisplayName)
 
+const RoomPageModel = Schema.Struct({
+  phase: Schema.Literals(["Lobby", "InCall"]),
+  name: Schema.String,
+  nameError: Schema.NullOr(Schema.String),
+  local: Schema.NullOr(LocalMedia)
+})
+type RoomPageModel = typeof RoomPageModel.Type
+
 const RoomPageDef = Html.component({
   name: "RoomPage",
   props: Schema.Struct({ roomId: RoomId }),
-  model: Schema.Struct({
-    phase: Schema.Literals(["Lobby", "InCall"]),
-    name: Schema.String,
-    nameError: Schema.NullOr(Schema.String),
-    local: Schema.NullOr(LocalMedia)
-  }),
-  message: RoomPageMessage
+  model: RoomPageModel,
+  message: RoomPageMessage,
+  // Back, Forward and a reload show the lobby, so that a tab joins a call
+  // only when the user clicks "Join now". The devices are read again.
+  restore: (model): RoomPageModel => ({ ...model, phase: "Lobby", nameError: null, local: null })
 })
 
 const DeviceSelect = RoomPageDef.fragment((h, options: {

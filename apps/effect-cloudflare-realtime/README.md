@@ -157,7 +157,9 @@ socket's tag, so the handlers find a socket by it.
   never let in.
 
 The tab keeps its resume token in memory only, so a reload or a new tab
-joins as a new participant.
+joins as a new participant. Back, Forward and a reload show the room's
+lobby, never the call: `RoomPage` saves its history state with the phase
+`Lobby`, and `Call` saves none (the `restore` option of Effect UI).
 
 ### Mailbox size
 
