@@ -152,11 +152,16 @@ export const make = (
     });
     const audio = yield* makeBroadcastTrack(
       {
-        // A screen share with no audio sends the inaudible track.
+        // A screen share with no audio sends the inaudible track until the
+        // capture ends.
         contentTrack: capture.pipe(
           Stream.switchMap((stream) => {
             const [track] = stream.getAudioTracks();
-            return track === undefined ? fallbackAudio : Stream.make(track);
+            return track === undefined
+              ? fallbackAudio.pipe(
+                  Stream.interruptWhen(Stream.runDrain(capture))
+                )
+              : Stream.make(track);
           })
         ),
         fallbackTrack: fallbackAudio,
