@@ -9,8 +9,11 @@ Effect API, the plain API, the React hooks, and the server. The live tests
 pass on a real SFU in three browser engines. Checkpoints B and C (your
 manual tests and your approval) are open. `partytracks` is not replaced.**
 
-**A review on 2026-12-02 found open issues in `partytracks-effect`:
-BUG-34 to BUG-57 in [02](./02-known-issues.md#part-2-partytracks-effect).**
+**A review on 2026-12-02 found BUG-34 to BUG-57 in
+[02](./02-known-issues.md#part-2-partytracks-effect). On 2026-12-03 all of
+them were fixed on the branch `fix/integration`, except BUG-50 (deferred).
+BUG-56 is not a defect. The live tests pass on a real SFU in three browser
+engines. The branch is not merged into `main` yet.**
 
 ## Pages
 

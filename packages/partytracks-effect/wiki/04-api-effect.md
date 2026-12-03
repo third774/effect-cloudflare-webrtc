@@ -326,8 +326,13 @@ Details of the implementation:
   that the source gave last is applied with `replaceTrack` immediately after
   the negotiation.
 - An error of the SFU that can be corrected by a retry gives `Retrying`. The
-  local offer is removed with a rollback, the transceiver of that attempt is
-  stopped, and the next attempt adds a new one on the same session.
+  local offer is removed with a rollback, and the exchange is tried again
+  with the same transceivers on the same session, at most 3 times. The
+  negotiation queue waits for these retries. The `mid` is read from the
+  transceiver after the new offer. A transceiver that was never negotiated is
+  not stopped, because the SFU then refuses each later offer of the session
+  (BUG-57). When the retries end, or the error says "No retry", the session
+  is replaced.
 - An error that replaces the session gives `WaitingForSession`.
 - A rejected `replaceTrack` is written to the log. It does not change the
   state.

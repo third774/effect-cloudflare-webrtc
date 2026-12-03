@@ -787,12 +787,36 @@ Related: BUG-16.
 
 #### BUG-57 A failed push stops its transceivers before the rollback (Likely)
 
+Fixed in `2d73d86` (the order) and `a186bf1` (the retry). Tests: `BUG-57 a
+failed push is tried again with the same transceiver`, `BUG-57 the push shows
+Retrying during the retry in the batch`, `BUG-57 after the last retry the
+session is replaced and the push is sent on the new session`, `BUG-57 a push
+that fails with a Fail error replaces the session and fails`, and the live
+test "BUG-57 a push retries after a 503 tracks/new and is Published"
+(`live/run.ts`).
+
 `Negotiator.ts:244-246` calls `transceiver.stop()` on each new transceiver,
 then `recover()` does the rollback (`:171-174`). 04 gives the opposite order:
 rollback, then stop. No test runs this path in a real browser, and the fake
 WebRTC has no "stopping" state, so it cannot show a defect. The next offer
 after a stopped transceiver with no `mid` can be different in each browser
 engine.
+
+Result: confirmed. The order was not the cause. The live test (`81147ab`)
+answered the first `tracks/new` with `503 temporarily_unavailable_error`.
+After the rollback and the stop, the retry with a new transceiver failed in
+all three engines:
+
+- Chromium and WebKit: the stopped transceiver keeps the `mid` "1", and the
+  new transceiver has no `mid`, but the offer has `a=mid:1` for it. The
+  request sends `"mid": ""`, and the SFU answers `406 invalid_params`.
+- Firefox: the offer keeps the stopped transceiver as a rejected section
+  with no `a=mid`. The SFU answers `400 invalid_session_description`.
+
+A transceiver that was never negotiated must not be stopped, because the SFU
+then refuses each later offer of the session. The fix tries the exchange
+again inside the batch with the same transceivers, at most 3 times. After
+the last retry, or after a `Fail` error, the session is replaced.
 
 ### Other
 
