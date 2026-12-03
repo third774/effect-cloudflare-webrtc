@@ -11,7 +11,8 @@ import {
   presenceTimeoutMillis,
   reduce,
   RoomAction,
-  type RoomModel
+  type RoomModel,
+  speechResolutionMillis
 } from "./RoomModel.ts"
 
 const run = (model: RoomModel, ...actions: ReadonlyArray<RoomAction>) => actions.reduce(reduce, model)
@@ -67,7 +68,8 @@ describe("reduce", () => {
       joinedAt: 1_000,
       connected: true,
       tracks: noPublishedTracks,
-      status: initialMediaStatus
+      status: initialMediaStatus,
+      lastActiveAt: null
     }])
   })
 
@@ -242,6 +244,53 @@ describe("reduce", () => {
       for (let n = 1; n <= chatHistoryLimit + 5; n++) model = run(model, post(n + 1))
       expect(model.chat).toHaveLength(chatHistoryLimit)
       expect(model.chat[0]?.message.id).toBe("m7")
+    })
+  })
+
+  describe("activity", () => {
+    const speak = (seq: number, at: number, connectionId = "alice-1") =>
+      RoomAction.cases.Spoke.make({ seq, participantId: "alice", connectionId, at })
+    const announceStatus = (seq: number, status: Partial<typeof initialMediaStatus>, at: number) =>
+      RoomAction.cases.Announced.make({
+        seq,
+        participantId: "alice",
+        connectionId: "alice-1",
+        tracks: noPublishedTracks,
+        status: { ...initialMediaStatus, ...status },
+        at
+      })
+    const lastActiveAt = (model: RoomModel) => participants(model)[0]?.lastActiveAt
+    const unmuted = run(withAlice, announceStatus(2, { audioEnabled: true }, 1_500))
+
+    it("records speech while the microphone is on", () => {
+      expect(lastActiveAt(run(unmuted, speak(3, 2_000)))).toBe(2_000)
+    })
+
+    it("ignores speech while the microphone is off", () => {
+      const muted = run(withAlice, announceStatus(2, { audioEnabled: false }, 1_500))
+      expect(run(muted, speak(3, 2_000))).toBe(muted)
+    })
+
+    it(`records speech at most once in ${speechResolutionMillis} ms`, () => {
+      const spoke = run(unmuted, speak(3, 2_000))
+      expect(run(spoke, speak(4, 2_000 + speechResolutionMillis - 1))).toBe(spoke)
+      expect(lastActiveAt(run(spoke, speak(4, 2_000 + speechResolutionMillis)))).toBe(2_000 + speechResolutionMillis)
+    })
+
+    it("ignores speech from a socket the participant no longer uses", () => {
+      const moved = run(unmuted, reconnect(3, "alice-2", 1_800))
+      expect(lastActiveAt(run(moved, speak(4, 2_000, "alice-1")))).toBeNull()
+    })
+
+    it("records a raised hand, but not a hand that stays up or goes down", () => {
+      const raised = run(withAlice, announceStatus(2, { handRaised: true }, 2_000))
+      expect(lastActiveAt(raised)).toBe(2_000)
+      expect(lastActiveAt(run(raised, announceStatus(3, { handRaised: true, audioEnabled: true }, 3_000)))).toBe(2_000)
+      expect(lastActiveAt(run(raised, announceStatus(3, { handRaised: false }, 3_000)))).toBe(2_000)
+    })
+
+    it("tells the tabs about the new activity", () => {
+      expect(participantsChanged(unmuted, run(unmuted, speak(3, 2_000)))).toBe(true)
     })
   })
 

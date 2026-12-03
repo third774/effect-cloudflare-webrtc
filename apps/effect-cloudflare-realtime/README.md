@@ -9,8 +9,9 @@ Durable Object run Effect programs. Each room is an
 entity, so every change to a room is a typed, saved entity message.
 
 Features: camera, microphone and screen sharing, device selection, mute and
-camera indicators, raised hands, and a room chat whose history the room keeps
-in its SQLite storage.
+camera indicators, raised hands, a list of the people in the room, a grid
+that shows the most active participants (see [Stage](#stage)), and a room
+chat whose history the room keeps in its SQLite storage.
 
 ## How it fits together
 
@@ -19,7 +20,7 @@ Browser (Effect UI)                     Worker (Effect HttpRouter)
   HomePage ── New meeting / Join          /api/rooms/:roomId      → Room entity: Summary
   RoomPage ── lobby, owns devices         /api/rooms/:roomId/ws   → ClusterEntity.fetch (WebSocket)
     Call ── stage, chat, controls         /partytracks/*          → Realtime SFU (signed)
-      │  WebSocket: Announced, PostedChat         │
+      │  WebSocket: Announced, PostedChat, Spoke  │
       │  ◄── Welcomed, ChangedParticipants, ...   ▼
       │                                    ClusterEntity Durable Object (one per room)
       │                                      sockets ──► Room entity messages
@@ -44,6 +45,7 @@ Browser (Effect UI)                     Worker (Effect HttpRouter)
   of `effect-cloudflare-webrtc` (devices, push, pull, audio sink). Components see
   Schema data only.
   `mounts.ts` attaches tracks to `<video>` and `<audio>` elements.
+  `voiceActivity.ts` measures the level of the microphone's audio.
 - `src/client/room/RoomConnection.ts` – the room WebSocket as an Effect
   `Stream`. It reconnects after a drop with its resume token, sends a
   heartbeat that the room answers without waking up, and opens a new socket
@@ -52,6 +54,8 @@ Browser (Effect UI)                     Worker (Effect HttpRouter)
   [good-grid](https://github.com/vaibhavshn/good-grid): 16:9 tiles, as large
   as the measured area permits. The call measures its camera area and its
   screen share area with a `ResizeObserver`.
+- `src/client/room/stage.ts` – selects the participants that have a camera
+  tile, and keeps each tile in its place. See [Stage](#stage).
 - `src/client/pages` and `src/client/room/components` – the Effect UI
   components.
 
@@ -75,6 +79,7 @@ before it runs:
 | `Connect` | the object, when a socket opens | `Joined` or `Reconnected` |
 | `Announce` | the object, for a tab's tracks and status | `Announced` |
 | `PostChat` | the object, for a tab's chat message | `PostedChat` |
+| `ReportSpeech` | the object, when a tab reports that its participant spoke | `Spoke` |
 | `Close` | the object, when a socket closes | `Left` or `Disconnected` |
 | `CheckPresence` | the room itself, every 10 seconds | `CheckedPresence` |
 
@@ -125,6 +130,9 @@ has a rule for each action:
   `Disconnected`, `Left`) change a member only when they are newer than its
   newest action. All but `Reconnected` must also come from the member's
   current socket.
+- **`Spoke`** changes a member only when it is newer than its newest
+  action and comes from its current socket, like the actions that replace
+  state.
 - **`PostedChat`** adds a message once, by its id, in the order of its
   number. A late message still shows, but it does not mark its author as
   connected.
@@ -169,6 +177,42 @@ presence check deletes all but the newest 1000 finished messages from the
 runtime's `cluster_messages` and `cluster_replies` tables
 (`RoomStorage.pruneMailbox`). Check this when you update
 `@effect/platform-cloudflare`.
+
+## Stage
+
+The grid shows at most 9 camera tiles, the tab's own tile included. In a
+room of 9 or fewer participants, each participant has a tile. In a larger
+room, the grid shows the tab's own tile, the 7 other participants that rank
+highest, and one tile that counts the others. A click on that tile opens
+the list of people. Shared screens are not in the grid, and each one always
+shows.
+
+**Activity.** Each participant has `lastActiveAt`, the room's time of its
+last activity:
+
+- **Speech.** Each tab measures the level of its microphone's broadcast
+  track, the track that the others hear (`Media.speech`). When the level of
+  a 100 ms sample goes above about -34 dBFS, the tab sends `Spoke`, at most
+  once in 2 seconds. A muted microphone sends a silent track, and the tab
+  measures nothing while it is muted. The room also ignores `Spoke` from a
+  participant whose status shows a muted microphone, and records speech at
+  most once a second.
+- **Raised hand.** An `Announced` that raises the hand is an activity.
+
+**Rank.** A participant with a raised hand ranks above one without. Then
+the participant with the more recent activity ranks higher.
+
+**Stable places.** Each tab keeps its own order of grid slots
+(`arrangeGrid`), so the tiles do not move for each change of rank:
+
+- A participant that stays in the grid keeps its slot.
+- A participant that is not in the grid takes the slot of the lowest
+  participant in the grid only when it ranks higher. No other tile moves.
+- The slot of a participant that left goes to the best participant that
+  waits.
+
+The tab pulls video only for the tiles that it shows. It plays the audio of
+all participants.
 
 ## Run it locally
 

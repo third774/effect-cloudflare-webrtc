@@ -63,6 +63,16 @@ const PostChat = Rpc.make("PostChat", {
   primaryKey: ({ messageId }) => messageId
 }).annotate(ClusterSchema.Persisted, true)
 
+// The audio that a tab sends got loud.
+const ReportSpeech = Rpc.make("ReportSpeech", {
+  payload: {
+    seq: Schema.Number,
+    connectionId: Schema.String,
+    participantId: Schema.String,
+    at: Schema.Number
+  }
+}).annotate(ClusterSchema.Persisted, true)
+
 // A tab's socket closed with `code`.
 const Close = Rpc.make("Close", {
   payload: {
@@ -85,4 +95,4 @@ const Summary = Rpc.make("Summary", {
 
 // One room. Each change to a room is one of these messages, and the room
 // handles them one at a time.
-export const Room = Entity.make("Room", [Connect, Announce, PostChat, Close, CheckPresence, Summary])
+export const Room = Entity.make("Room", [Connect, Announce, PostChat, ReportSpeech, Close, CheckPresence, Summary])

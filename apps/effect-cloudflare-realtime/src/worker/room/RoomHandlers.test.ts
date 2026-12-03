@@ -254,6 +254,30 @@ describe("Room handlers", () => {
       expect(participants(object.stored())[0]?.status.handRaised).toBe(false)
     }))
 
+  test("record speech of an unmuted participant and tell the other tabs", () =>
+    Effect.gen(function*() {
+      const object = makeObject()
+      const room = yield* object.start
+      object.openSocket("alice-1")
+      yield* room.Connect(connect("alice-1", "Alice"))
+      const bob = object.openSocket("bob-1")
+      yield* room.Connect(connect("bob-1", "Bob"))
+      const alice = { connectionId: "alice-1", participantId: "alice-1-participant" }
+      yield* room.Announce({
+        ...alice,
+        seq: ++seq,
+        tracks: noPublishedTracks,
+        status: { ...initialMediaStatus, audioEnabled: true },
+        at: Date.now()
+      })
+      const spokeAt = Date.now()
+      yield* room.ReportSpeech({ ...alice, seq: ++seq, at: spokeAt })
+
+      expect(participants(object.stored())[0]?.lastActiveAt).toBe(spokeAt)
+      const last = bob.sent.at(-1)
+      expect(last?._tag === "ChangedParticipants" && last.participants[0]?.lastActiveAt).toBe(spokeAt)
+    }))
+
   test("on a restart, start the timeout of a participant whose socket is gone and schedule a check", () =>
     Effect.gen(function*() {
       const object = makeObject()

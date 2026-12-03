@@ -1,4 +1,4 @@
-import { type PublishedTracks, type TrackRef } from "#domain/Protocol"
+import { type PublishedTracks, speechReportIntervalMillis, type TrackRef } from "#domain/Protocol"
 import { Context, Effect, FiberMap, Layer, Schema, Stream } from "effect"
 import {
   AudioSink,
@@ -12,6 +12,7 @@ import {
   type TrackMetadata,
   type TransformFailed
 } from "effect-cloudflare-webrtc/effect/client"
+import { voiceSpikes } from "./voiceActivity.ts"
 
 export const MediaDevice = Schema.Struct({
   deviceId: Schema.String,
@@ -79,6 +80,10 @@ export class Media extends Context.Service<Media, {
   readonly setScreenshare: (enabled: boolean) => Effect.Effect<void>
   readonly selectMicrophone: (deviceId: string) => Effect.Effect<void>
   readonly selectCamera: (deviceId: string) => Effect.Effect<void>
+  // Emits when the audio that the tab sends gets loud, at most once in
+  // `speechReportIntervalMillis`. It never emits while the microphone is
+  // muted.
+  readonly speech: Stream.Stream<void>
   readonly localTrack: (source: LocalSource) => Stream.Stream<MediaStreamTrack>
   readonly pull: (track: TrackRef) => Stream.Stream<MediaStreamTrack>
   readonly playAudio: (
@@ -163,6 +168,17 @@ export class Media extends Context.Service<Media, {
         }))
       )
 
+      // The broadcast track is the track that the other participants hear.
+      // While the microphone is muted, it is a silent track, and no track is
+      // measured.
+      const speech = microphone.isBroadcasting.changes.pipe(
+        Stream.switchMap((broadcasting) =>
+          broadcasting ? Stream.switchMap(microphone.broadcastTrack, voiceSpikes) : Stream.empty
+        ),
+        Stream.rechunk(1),
+        Stream.throttle({ cost: () => 1, units: 1, duration: speechReportIntervalMillis, strategy: "enforce" })
+      )
+
       // The track is pulled while the stream runs.
       const pull = (track: TrackRef) =>
         Stream.unwrap(
@@ -199,6 +215,7 @@ export class Media extends Context.Service<Media, {
         setScreenshare: (enabled) => enabled ? screenshare.startBroadcasting : screenshare.disableSource,
         selectMicrophone: (deviceId) => select(microphone, deviceId),
         selectCamera: (deviceId) => select(camera, deviceId),
+        speech,
         localTrack: (source) => source === "camera" ? camera.broadcastTrack : screenshare.video.broadcastTrack,
         pull,
         playAudio

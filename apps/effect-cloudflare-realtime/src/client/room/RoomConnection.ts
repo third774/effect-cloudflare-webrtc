@@ -69,6 +69,9 @@ export class RoomConnection extends Context.Service<RoomConnection, {
   readonly connect: (roomId: RoomId, name: string) => Stream.Stream<ConnectionEvent>
   readonly announce: (announcement: Announcement) => Effect.Effect<void>
   readonly postChat: (text: string) => Effect.Effect<void>
+  // Tells the room that the participant spoke. A report while the socket is
+  // closed is dropped.
+  readonly reportSpeech: Effect.Effect<void>
 }>()("calls/RoomConnection") {
   static readonly layer = Layer.sync(RoomConnection, () => {
     let socket: WebSocket | null = null
@@ -183,7 +186,10 @@ export class RoomConnection extends Context.Service<RoomConnection, {
       postChat: (text) =>
         Effect.gen(function*() {
           yield* send(ClientMessage.cases.PostedChat.make({ text, ...traced(yield* currentTraceparent) }))
-        }).pipe(Effect.withSpan("RoomConnection.postChat", { kind: "producer" }))
+        }).pipe(Effect.withSpan("RoomConnection.postChat", { kind: "producer" })),
+      reportSpeech: Effect.gen(function*() {
+        yield* send(ClientMessage.cases.Spoke.make(traced(yield* currentTraceparent)))
+      }).pipe(Effect.withSpan("RoomConnection.reportSpeech", { kind: "producer" }))
     })
   })
 }

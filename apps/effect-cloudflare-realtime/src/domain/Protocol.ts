@@ -58,13 +58,17 @@ export const initialMediaStatus: MediaStatus = {
 // A participant stays in the room while its socket is gone for a short time,
 // for example during a deploy or a network change. `connected` is false
 // until its tab reconnects or the room removes it.
+//
+// `lastActiveAt` is the room's time of the participant's last activity: it
+// spoke, or it raised its hand. It is null until the first activity.
 export const Participant = Schema.Struct({
   id: Schema.String,
   name: DisplayName,
   joinedAt: Schema.Number,
   connected: Schema.Boolean,
   tracks: PublishedTracks,
-  status: MediaStatus
+  status: MediaStatus,
+  lastActiveAt: Schema.NullOr(Schema.Number)
 })
 export type Participant = typeof Participant.Type
 
@@ -81,10 +85,12 @@ export type ChatMessage = typeof ChatMessage.Type
 // `traceparent` format, so that the room's spans join the browser's trace.
 const Traceparent = Schema.optionalKey(Schema.String)
 
-// Messages from a browser to its room.
+// Messages from a browser to its room. A tab sends `Spoke` when the audio
+// that it sends gets loud, at most once in `speechReportIntervalMillis`.
 export const ClientMessage = Schema.TaggedUnion({
   Announced: { tracks: PublishedTracks, status: MediaStatus, traceparent: Traceparent },
-  PostedChat: { text: ChatText, traceparent: Traceparent }
+  PostedChat: { text: ChatText, traceparent: Traceparent },
+  Spoke: { traceparent: Traceparent }
 })
 export type ClientMessage = typeof ClientMessage.Type
 export const ClientMessageJson = Schema.fromJsonString(ClientMessage)
@@ -139,6 +145,8 @@ export const parseResumeProtocol = (header: string | null): Resume | null => {
 export const heartbeatRequest = "ping"
 export const heartbeatResponse = "pong"
 export const heartbeatIntervalMillis = 10_000
+
+export const speechReportIntervalMillis = 2_000
 
 // Close codes. A tab that leaves, or whose page closes, closes with 1000, and
 // the room removes the participant at once. Any other close keeps the

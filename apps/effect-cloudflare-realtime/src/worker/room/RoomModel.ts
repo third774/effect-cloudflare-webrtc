@@ -20,6 +20,11 @@ export const chatHistoryLimit = 200
 // `Joined` that runs again does not bring it back.
 export const departedRetentionMillis = 24 * 60 * 60 * 1000
 
+// A participant's speech changes its `lastActiveAt` at most once in this
+// time, so a tab that reports too often does not make the room tell all
+// tabs each time.
+export const speechResolutionMillis = 1_000
+
 // A participant as the room keeps it. Only `participant` goes to the tabs.
 //
 // - `resumeToken` lets the participant's tab take it back after a reconnect.
@@ -96,6 +101,7 @@ export const RoomAction = Schema.TaggedUnion({
     text: ChatText,
     at: Schema.Number
   },
+  Spoke: { seq: Schema.Number, participantId: Schema.String, connectionId: Schema.String, at: Schema.Number },
   Left: { seq: Schema.Number, participantId: Schema.String, connectionId: Schema.String, at: Schema.Number },
   Disconnected: { seq: Schema.Number, participantId: Schema.String, connectionId: Schema.String, at: Schema.Number },
   // `seen` has, for each open socket, the time that the room last heard
@@ -107,6 +113,9 @@ export type RoomAction = typeof RoomAction.Type
 
 const seenAt = (member: Member, at: number): Member =>
   at > member.lastSeenAt ? { ...member, lastSeenAt: at } : member
+
+const activeAt = (participant: Participant, at: number): Participant =>
+  participant.lastActiveAt !== null && participant.lastActiveAt >= at ? participant : { ...participant, lastActiveAt: at }
 
 const withConnected = (member: Member, connected: boolean): Member =>
   member.participant.connected === connected
@@ -189,7 +198,8 @@ export const reduce = (model: RoomModel, action: RoomAction): RoomModel =>
               joinedAt: at,
               connected: true,
               tracks: noPublishedTracks,
-              status: initialMediaStatus
+              status: initialMediaStatus,
+              lastActiveAt: null
             },
             resumeToken,
             connectionId,
@@ -212,12 +222,26 @@ export const reduce = (model: RoomModel, action: RoomAction): RoomModel =>
             lastSeq: Math.max(member.lastSeq, seq)
           }, at)
           : member),
+    // A hand that goes up is an activity.
     Announced: (action) =>
-      updateCurrent(model, action, (member) =>
-        seenAt({
-          ...member,
-          participant: { ...member.participant, connected: true, tracks: action.tracks, status: action.status }
-        }, action.at)),
+      updateCurrent(model, action, (member) => {
+        const participant = { ...member.participant, connected: true, tracks: action.tracks, status: action.status }
+        const raisedHand = action.status.handRaised && !member.participant.status.handRaised
+        return seenAt({ ...member, participant: raisedHand ? activeAt(participant, action.at) : participant }, action.at)
+      }),
+    // Speech counts only while the participant's microphone is on, so a tab
+    // that reports it while muted changes nothing. Speech in the same
+    // `speechResolutionMillis` as the last activity changes nothing either.
+    Spoke: (action) => {
+      const member = model.members[action.participantId]
+      if (member === undefined || !isCurrent(member, action.connectionId, action.seq)) return model
+      const { lastActiveAt, status } = member.participant
+      if (!status.audioEnabled || (lastActiveAt !== null && action.at - lastActiveAt < speechResolutionMillis)) {
+        return model
+      }
+      return updateCurrent(model, action, (current) =>
+        seenAt({ ...withConnected(current, true), participant: activeAt(current.participant, action.at) }, action.at))
+    },
     // A message is kept even when it is not current for its author, for
     // example when it runs again after a restart. Only its id makes it
     // unique.

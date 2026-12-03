@@ -134,6 +134,7 @@ export const RoomHandlers = Room.toLayer(Effect.gen(function*() {
       ),
     Announce: ({ payload }) => Effect.asVoid(store.dispatch(RoomAction.cases.Announced.make(payload))),
     PostChat: ({ payload }) => Effect.asVoid(store.dispatch(RoomAction.cases.PostedChat.make(payload))),
+    ReportSpeech: ({ payload }) => Effect.asVoid(store.dispatch(RoomAction.cases.Spoke.make(payload))),
     // A closed socket ends the participant only when the tab left on
     // purpose. After any other close, the participant waits for its tab to
     // reconnect, and the presence check removes it if the tab does not come

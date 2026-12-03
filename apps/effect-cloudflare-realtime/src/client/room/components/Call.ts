@@ -16,6 +16,7 @@ import { LocalMedia, Media } from "../../media/Media.ts"
 import { PlayRemoteAudio, ShowLocalVideo, ShowRemoteVideo } from "../../media/mounts.ts"
 import { noSize, type Placement, placeTiles, Size } from "../layout.ts"
 import { type ConnectionEvent, RoomConnection } from "../RoomConnection.ts"
+import { arrangeGrid } from "../stage.ts"
 
 export const CallMessage = UiSchema.TaggedEnum({
   StartedConnecting: {},
@@ -33,7 +34,9 @@ export const CallMessage = UiSchema.TaggedEnum({
   ToggledScreenshare: { pressed: Schema.Boolean },
   ToggledHand: { pressed: Schema.Boolean },
   ToggledChat: { pressed: Schema.Boolean },
-  ClickedCloseChat: {},
+  ToggledPeople: { pressed: Schema.Boolean },
+  ClickedClosePanel: {},
+  ClickedMoreParticipants: {},
   ClickedLeave: {},
   ClickedCopyLink: {},
   CompletedCopyRoomLink: { copied: Schema.Boolean },
@@ -154,12 +157,16 @@ const CallModel = Schema.Struct({
   chat: Schema.Array(ChatMessage),
   published: PublishedTracks,
   handRaised: Schema.Boolean,
-  chatOpen: Schema.Boolean,
+  // The side panel that is open, if any.
+  panel: Schema.Literals(["None", "Chat", "People"]),
   chatDraft: Schema.String,
   unreadChat: Schema.Number,
   copyNotice: Schema.Literals(["None", "Copied", "Failed"]),
   // The measured areas of the stage: the shared screens and the cameras.
-  stage: Schema.Struct({ focus: Size, grid: Size })
+  stage: Schema.Struct({ focus: Size, grid: Size }),
+  // The other participants that have a camera tile, in the order of their
+  // tiles. See `arrangeGrid`.
+  gridSlots: Schema.Array(Schema.String)
 })
 type CallModel = typeof CallModel.Type
 
@@ -179,7 +186,7 @@ const CallDef = Html.component({
 })
 
 // One tile on the stage: a participant's camera, or a screen they share.
-interface Tile {
+interface MediaTile {
   readonly key: string
   readonly kind: "camera" | "screen"
   readonly name: string
@@ -188,6 +195,15 @@ interface Tile {
   readonly status: MediaStatus
   readonly video: TrackRef | null
 }
+
+// The last tile of a full grid: the participants that have no tile.
+interface MoreTile {
+  readonly key: string
+  readonly kind: "more"
+  readonly hidden: ReadonlyArray<Participant>
+}
+
+type Tile = MediaTile | MoreTile
 
 const initials = (name: string) =>
   name.split(/\s+/).filter((part) => part !== "").slice(0, 2).map((part) => part[0]?.toUpperCase() ?? "").join("")
@@ -201,7 +217,39 @@ const statusOf = (local: LocalMedia, handRaised: boolean): MediaStatus => ({
 
 const px = (value: number) => `${value}px`
 
-const tileView = CallDef.fragment((h, tile: Tile, placement: Placement) => {
+const others = (participants: ReadonlyArray<Participant>, selfId: string | null) =>
+  participants.filter((participant) => participant.id !== selfId)
+
+const placementStyle = (placement: Placement) => ({
+  top: px(placement.top),
+  left: px(placement.left),
+  width: px(placement.width),
+  height: px(placement.height)
+})
+
+const avatar = CallDef.fragment((h, name: string, size: "large" | "small" = "large") =>
+  h.div.class("avatar", size === "small" && "small").attr("aria-hidden", "true").children(initials(name) || "?")
+)
+
+// The number of avatars that the "more" tile shows.
+const moreTileAvatars = 3
+
+const moreTileView = CallDef.fragment((h, tile: MoreTile, placement: Placement) =>
+  Button(h, { onPress: CallMessage.ClickedMoreParticipants(), element: h.button.key(tile.key) })
+    .class("tile more")
+    .attr("aria-label", `${tile.hidden.length} more participants. Show all participants`)
+    .style(placementStyle(placement))
+    .children(
+      h.div.class("more-avatars").children(
+        tile.hidden.slice(0, moreTileAvatars).map((participant) =>
+          avatar(h, participant.name, "small").key(participant.id)
+        )
+      ),
+      h.span.class("more-count").children(`+${tile.hidden.length} more`)
+    )
+)
+
+const mediaTileView = CallDef.fragment((h, tile: MediaTile, placement: Placement) => {
   const showVideo = tile.kind === "screen" || tile.status.videoEnabled
   const video = !showVideo
     ? null
@@ -221,14 +269,9 @@ const tileView = CallDef.fragment((h, tile: Tile, placement: Placement) => {
 
   return h.figure.key(tile.key)
     .class("tile", tile.kind, tile.status.handRaised && tile.kind === "camera" && "hand", !tile.connected && "away")
-    .style({
-      top: px(placement.top),
-      left: px(placement.left),
-      width: px(placement.width),
-      height: px(placement.height)
-    })
+    .style(placementStyle(placement))
     .children(
-      video ?? h.div.class("avatar").attr("aria-hidden", "true").children(initials(tile.name) || "?"),
+      video ?? avatar(h, tile.name),
       h.figcaption.class("tile-label").children(
         tile.kind === "camera" && !tile.status.audioEnabled &&
           h.span.class("badge muted").attr("title", "Muted").children(Icon(h, "microphoneOff")),
@@ -247,18 +290,49 @@ const tileView = CallDef.fragment((h, tile: Tile, placement: Placement) => {
 const stageTiles = CallDef.fragment((h, area: Size, tiles: ReadonlyArray<Tile>) =>
   area.width === 0 || area.height === 0
     ? []
-    : placeTiles(area, tiles).map(({ item, placement }) => tileView(h, item, placement))
+    : placeTiles(area, tiles).map(({ item, placement }) =>
+      item.kind === "more" ? moreTileView(h, item, placement) : mediaTileView(h, item, placement)
+    )
+)
+
+const panelHeader = CallDef.fragment((h, title: string, closeLabel: string) =>
+  h.header.class("panel-header").children(
+    h.h2(title),
+    Button(h, { onPress: CallMessage.ClickedClosePanel() })
+      .class("icon-button")
+      .attr("aria-label", closeLabel)
+      .children(Icon(h, "close"))
+  )
+)
+
+// Everyone in the room: the tab's own participant first, then the others in
+// the order that they joined.
+const peopleView = CallDef.fragment((h, people: ReadonlyArray<{ readonly participant: Participant; readonly self: boolean }>) =>
+  h.aside.class("panel people").attr("aria-label", "People").children(
+    panelHeader(h, `People (${people.length})`, "Close the list of people"),
+    h.ul.class("people-list").children(
+      people.map(({ participant, self }) =>
+        h.li.key(participant.id).class("person", !participant.connected && "away").children(
+          avatar(h, participant.name, "small"),
+          h.span.class("person-name").children(self ? `${participant.name} (you)` : participant.name),
+          h.span.class("person-status").children(
+            !participant.connected && h.span.class("badge away").children("Reconnecting…"),
+            participant.status.handRaised &&
+              h.span.class("badge hand").attrs({ title: "Hand raised", role: "img", "aria-label": "Hand raised" })
+                .children(Icon(h, "hand")),
+            !participant.status.audioEnabled &&
+              h.span.class("badge muted").attrs({ title: "Muted", role: "img", "aria-label": "Muted" })
+                .children(Icon(h, "microphoneOff"))
+          )
+        )
+      )
+    )
+  )
 )
 
 const chatView = CallDef.fragment((h, model: CallModel) =>
-  h.aside.class("chat").attr("aria-label", "Chat").children(
-    h.header.class("chat-header").children(
-      h.h2("Chat"),
-      Button(h, { onPress: CallMessage.ClickedCloseChat() })
-        .class("icon-button")
-        .attr("aria-label", "Close chat")
-        .children(Icon(h, "close"))
-    ),
+  h.aside.class("panel chat").attr("aria-label", "Chat").children(
+    panelHeader(h, "Chat", "Close chat"),
     h.ol.class("chat-log").onMount(FollowChat({ count: model.chat.length })).children(
       model.chat.length === 0
         ? h.li.class("chat-empty").children("No messages yet. Say hello!")
@@ -316,22 +390,30 @@ export const CallNoDeps = CallDef.make({
     chat: [],
     published: noPublishedTracks,
     handRaised: false,
-    chatOpen: false,
+    panel: "None",
     chatDraft: "",
     unreadChat: 0,
     copyNotice: "None",
-    stage: { focus: noSize, grid: noSize }
+    stage: { focus: noSize, grid: noSize },
+    gridSlots: []
   }),
   update: {
     StartedConnecting: ($) =>
       $.evolve({ connection: (connection) => connection === "Connected" ? "Reconnecting" : connection }),
     ReceivedWelcome: ($, { chat, participants, selfId }) =>
-      $.evolve({ connection: "Connected", selfId, participants, chat }),
-    ChangedParticipants: ($, { participants }) => $.evolve({ participants }),
+      $.evolve({
+        connection: "Connected",
+        selfId,
+        participants,
+        chat,
+        gridSlots: arrangeGrid($.model.gridSlots, others(participants, selfId))
+      }),
+    ChangedParticipants: ($, { participants }) =>
+      $.evolve({ participants, gridSlots: arrangeGrid($.model.gridSlots, others(participants, $.model.selfId)) }),
     ReceivedChatMessage: ($, { message }) =>
       $.evolve({
         chat: (chat) => [...chat, message],
-        unreadChat: (unread) => $.model.chatOpen || message.authorId === $.model.selfId ? unread : unread + 1
+        unreadChat: (unread) => $.model.panel === "Chat" || message.authorId === $.model.selfId ? unread : unread + 1
       }),
     LostConnection: ($) => $.evolve({ connection: "Reconnecting" }),
     PublishedLocalTracks: ($, { tracks }) => $.evolve({ published: tracks }),
@@ -339,8 +421,10 @@ export const CallNoDeps = CallDef.make({
     ToggledCamera: ($, { pressed }) => $.emit(CallEvents.RequestedCamera({ enabled: pressed })),
     ToggledScreenshare: ($, { pressed }) => $.emit(CallEvents.RequestedScreenshare({ enabled: pressed })),
     ToggledHand: ($, { pressed }) => $.evolve({ handRaised: pressed }),
-    ToggledChat: ($, { pressed }) => $.evolve({ chatOpen: pressed, unreadChat: 0 }),
-    ClickedCloseChat: ($) => $.evolve({ chatOpen: false }),
+    ToggledChat: ($, { pressed }) => $.evolve({ panel: pressed ? "Chat" : "None", unreadChat: 0 }),
+    ToggledPeople: ($, { pressed }) => $.evolve({ panel: pressed ? "People" : "None" }),
+    ClickedClosePanel: ($) => $.evolve({ panel: "None" }),
+    ClickedMoreParticipants: ($) => $.evolve({ panel: "People" }),
     ClickedLeave: ($) => $.emit(CallEvents.Left()),
     ClickedCopyLink: ($) => $.run(CopyRoomLink.make()),
     CompletedCopyRoomLink: ($, { copied }) =>
@@ -377,43 +461,63 @@ export const CallNoDeps = CallDef.make({
         Stream.fromEffect(
           Effect.flatMap(RoomConnection, (connection) => connection.announce(decodeAnnouncement(announcement)))
         ).pipe(Stream.drain)
+    ),
+    Subscription.make(
+      "speech",
+      Stream.unwrap(Effect.gen(function*() {
+        const media = yield* Media
+        const connection = yield* RoomConnection
+        return media.speech.pipe(Stream.mapEffect(() => connection.reportSpeech), Stream.drain)
+      }))
     )
   ],
   view: (h, model) => {
     const { local, name, roomId } = h.props
-    const remote = model.participants.filter((participant) => participant.id !== model.selfId)
+    const remote = others(model.participants, model.selfId)
     const selfStatus = statusOf(local, model.handRaised)
-    const selfTiles: ReadonlyArray<Tile> = [
-      { key: "self-camera", kind: "camera", name, self: true, connected: true, status: selfStatus, video: null },
-      ...(local.screensharing
-        ? [{ key: "self-screen", kind: "screen", name, self: true, connected: true, status: selfStatus, video: null } satisfies Tile]
-        : [])
+    const selfTile = (kind: MediaTile["kind"]): MediaTile => ({
+      key: `self-${kind}`,
+      kind,
+      name,
+      self: true,
+      connected: true,
+      status: selfStatus,
+      video: null
+    })
+    const remoteTile = (participant: Participant, kind: MediaTile["kind"]): MediaTile => ({
+      key: `${kind}-${participant.id}`,
+      kind,
+      name: participant.name,
+      self: false,
+      connected: participant.connected,
+      status: participant.status,
+      video: kind === "camera" ? participant.tracks.video : participant.tracks.screenVideo
+    })
+    // Every shared screen has a tile, also of a participant without a
+    // camera tile.
+    const screens: ReadonlyArray<Tile> = [
+      ...(local.screensharing ? [selfTile("screen")] : []),
+      ...remote.flatMap((participant) =>
+        participant.status.screensharing && participant.tracks.screenVideo !== null
+          ? [remoteTile(participant, "screen")]
+          : []
+      )
     ]
-    const remoteTiles: ReadonlyArray<Tile> = remote.flatMap((participant): ReadonlyArray<Tile> => [
-      {
-        key: `camera-${participant.id}`,
-        kind: "camera",
-        name: participant.name,
-        self: false,
-        connected: participant.connected,
-        status: participant.status,
-        video: participant.tracks.video
-      },
-      ...(participant.status.screensharing && participant.tracks.screenVideo !== null
-        ? [{
-          key: `screen-${participant.id}`,
-          kind: "screen",
-          name: participant.name,
-          self: false,
-          connected: participant.connected,
-          status: participant.status,
-          video: participant.tracks.screenVideo
-        } satisfies Tile]
-        : [])
-    ])
-    const tiles = [...selfTiles, ...remoteTiles]
-    const screens = tiles.filter((tile) => tile.kind === "screen")
-    const cameras = tiles.filter((tile) => tile.kind === "camera")
+    const inGrid = new Set(model.gridSlots)
+    const hidden = remote.filter((participant) => !inGrid.has(participant.id))
+    const cameras: ReadonlyArray<Tile> = [
+      selfTile("camera"),
+      ...model.gridSlots.flatMap((id) => {
+        const participant = remote.find((candidate) => candidate.id === id)
+        return participant === undefined ? [] : [remoteTile(participant, "camera")]
+      }),
+      ...(hidden.length > 0 ? [{ key: "more", kind: "more", hidden } satisfies MoreTile] : [])
+    ]
+    const self = model.participants.find((participant) => participant.id === model.selfId)
+    const people = [
+      ...(self === undefined ? [] : [{ participant: { ...self, status: selfStatus }, self: true }]),
+      ...remote.map((participant) => ({ participant, self: false }))
+    ]
     const audioTracks = remote.flatMap((participant) => [
       ...(participant.tracks.audio === null ? [] : [participant.tracks.audio]),
       ...(participant.status.screensharing && participant.tracks.screenAudio !== null
@@ -421,7 +525,7 @@ export const CallNoDeps = CallDef.make({
         : [])
     ])
 
-    return h.div.class("call", model.chatOpen && "with-chat").children(
+    return h.div.class("call", model.panel !== "None" && "with-panel").children(
       h.header.class("call-header").children(
         h.div.class("brand small").children(
           h.span.class("brand-mark").attr("aria-hidden", "true").children("◉"),
@@ -450,7 +554,8 @@ export const CallNoDeps = CallDef.make({
           .onMount(MeasureSize().pipe(Mount.map((size) => CallMessage.ResizedStageArea({ area: "grid", size }))))
           .children(stageTiles(h, model.stage.grid, cameras))
       ),
-      model.chatOpen && chatView(h, model),
+      model.panel === "Chat" && chatView(h, model),
+      model.panel === "People" && peopleView(h, people),
       h.audio.class("audio-sink").attr("aria-hidden", "true").onMount(PlayRemoteAudio({ tracks: audioTracks })),
       local.error !== null && h.p.class("media-error").attr("role", "alert").children(local.error),
       h.footer.class("controls").attr("aria-label", "Call controls").children(
@@ -483,10 +588,17 @@ export const CallNoDeps = CallDef.make({
           onToggle: ({ pressed }) => CallMessage.ToggledHand({ pressed })
         }),
         ControlToggle(h, {
-          pressed: model.chatOpen,
-          label: model.chatOpen ? "Close chat" : "Open chat",
+          pressed: model.panel === "People",
+          label: model.panel === "People" ? "Close the list of people" : "Show everyone in the room",
+          icon: "users",
+          className: model.panel === "People" ? "active" : "",
+          onToggle: ({ pressed }) => CallMessage.ToggledPeople({ pressed })
+        }),
+        ControlToggle(h, {
+          pressed: model.panel === "Chat",
+          label: model.panel === "Chat" ? "Close chat" : "Open chat",
           icon: "chat",
-          className: model.chatOpen ? "active" : "",
+          className: model.panel === "Chat" ? "active" : "",
           onToggle: ({ pressed }) => CallMessage.ToggledChat({ pressed }),
           badge: model.unreadChat
         }),

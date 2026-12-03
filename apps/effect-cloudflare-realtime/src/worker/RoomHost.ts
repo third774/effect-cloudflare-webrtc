@@ -112,7 +112,8 @@ const receive = (host: Host, socket: WebSocket, data: string | ArrayBuffer) =>
       PostedChat: ({ text }) =>
         room.PostChat({ seq, connectionId, participantId, messageId: crypto.randomUUID(), text, at }, {
           discard: true
-        })
+        }),
+      Spoke: () => room.ReportSpeech({ seq, connectionId, participantId, at }, { discard: true })
     }).pipe(
       Effect.withSpan(`RoomHost.receive ${message._tag}`, {
         kind: "consumer",
