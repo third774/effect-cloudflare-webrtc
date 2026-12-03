@@ -721,6 +721,119 @@ describe("Push", () => {
     }
   );
 
+  it.effect(
+    "BUG-42 closing a push during negotiation does not wait for the response",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", "hang");
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        const pushed = yield* partyTracks
+          .push(Stream.make(audio()), { trackName: "mic" })
+          .pipe(Scope.provide(scope));
+        yield* advance(5);
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        const closing = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.forkDetach
+        );
+        // The close ends with no advance of the request time.
+        yield* advance(0);
+        expect(closing.pollUnsafe()).toBeDefined();
+        expect((yield* pushed.state.get)._tag).not.toBe("Published");
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-42 a push interrupted after the request is sent is closed when the response arrives",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: false,
+            sessionDescription: { type: "answer", sdp: "{}" },
+            tracks: [{ trackName: "mic", mid: "0" }]
+          },
+          holdBody: true
+        });
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        const pushed = yield* partyTracks
+          .push(Stream.make(audio()), { trackName: "mic" })
+          .pipe(Scope.provide(scope));
+        yield* advance(5);
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        const closing = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.forkDetach
+        );
+        yield* advance(0);
+        expect(closing.pollUnsafe()).toBeDefined();
+        expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(0);
+        env.sfu.releaseBody();
+        yield* advance(20);
+        expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(1);
+        expect(env.sfu.requestsTo("/tracks/close")[0]?.body).toMatchObject({
+          tracks: [{ mid: "0" }]
+        });
+        expect((yield* pushed.state.get)._tag).not.toBe("Published");
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-42 a push interrupted before the batch is sent is not sent",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        yield* partyTracks
+          .push(Stream.make(audio()), { trackName: "mic" })
+          .pipe(Scope.provide(scope));
+        // The request waits in the batch. The test clock does not move.
+        yield* advance(0);
+        yield* advance(0);
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(0);
+        const closing = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.forkDetach
+        );
+        yield* advance(0);
+        expect(closing.pollUnsafe()).toBeDefined();
+        yield* advance(20);
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(0);
+        expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(0);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-42 a push starts on the new session without a wait for the old request",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", "hang");
+        const partyTracks = yield* PartyTracks;
+        const pushed = yield* partyTracks.push(Stream.make(audio()), {
+          trackName: "mic"
+        });
+        yield* advance(5);
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        // The session fails while the request is in flight.
+        env.peerConnections.latest().setConnectionState("failed");
+        // The new session is made after the retry delay. The push starts
+        // there at once, not after the time limit of the old request.
+        yield* advance(300);
+        expect(
+          env.sfu.requestsTo("/tracks/new").map((r) => r.path.split("/")[2])
+        ).toEqual(["session-0", "session-1"]);
+        yield* waitFor(pushed, "Published", 500);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
   it.effect("BUG-46 PUSH-06 the data poll interval is 100 ms at most", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {

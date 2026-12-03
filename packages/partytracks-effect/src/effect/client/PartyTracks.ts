@@ -354,16 +354,11 @@ const make = (config?: PartyTracksConfig) =>
           Effect.gen(function* () {
             yield* setState({ _tag: "Negotiating" });
             const current = yield* SubscriptionRef.get(latestTrack);
-            // The acquire step cannot be interrupted: a track that is
-            // published is always closed again.
-            const { transceiver } = yield* Effect.acquireRelease(
-              session.negotiator.push({
-                trackName,
-                track: Option.getOrElse(current, () => first),
-                sendEncodings: yield* Ref.get(encodings)
-              }),
-              ({ mid }) => session.negotiator.close(mid)
-            );
+            const { transceiver } = yield* session.negotiator.push({
+              trackName,
+              track: Option.getOrElse(current, () => first),
+              sendEncodings: yield* Ref.get(encodings)
+            });
             yield* Effect.acquireRelease(
               Ref.set(published, Option.some(transceiver)),
               () => Ref.set(published, Option.none())

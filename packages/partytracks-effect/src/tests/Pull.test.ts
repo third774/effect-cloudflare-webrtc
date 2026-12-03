@@ -544,6 +544,71 @@ describe("Pull", () => {
     }
   );
 
+  it.effect(
+    "BUG-42 closing a pull during negotiation does not wait for the response",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", "hang");
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        const pulled = yield* partyTracks
+          .pull(remote("camera"))
+          .pipe(Scope.provide(scope));
+        yield* advance(5);
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        const closing = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.forkDetach
+        );
+        // The close ends with no advance of the request time.
+        yield* advance(0);
+        expect(closing.pollUnsafe()).toBeDefined();
+        expect((yield* pulled.state.get)._tag).not.toBe("Live");
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-42 a pull interrupted after the request is sent is closed when the response arrives",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", {
+          status: 200,
+          body: {
+            requiresImmediateRenegotiation: true,
+            sessionDescription: {
+              type: "offer",
+              sdp: JSON.stringify({ receive: [{ mid: "0", kind: "video" }] })
+            },
+            tracks: [{ trackName: "camera", sessionId: "publisher", mid: "0" }]
+          },
+          holdBody: true
+        });
+        const partyTracks = yield* PartyTracks;
+        const scope = yield* Scope.make();
+        const pulled = yield* partyTracks
+          .pull(remote("camera"))
+          .pipe(Scope.provide(scope));
+        yield* advance(5);
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
+        const closing = yield* Scope.close(scope, Exit.void).pipe(
+          Effect.forkDetach
+        );
+        yield* advance(0);
+        expect(closing.pollUnsafe()).toBeDefined();
+        expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(0);
+        env.sfu.releaseBody();
+        yield* advance(20);
+        expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(1);
+        expect(env.sfu.requestsTo("/tracks/close")[0]?.body).toMatchObject({
+          tracks: [{ mid: "0" }]
+        });
+        expect((yield* pulled.state.get)._tag).not.toBe("Live");
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
   it.effect("BUG-45 the attempt count starts again on new metadata", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {

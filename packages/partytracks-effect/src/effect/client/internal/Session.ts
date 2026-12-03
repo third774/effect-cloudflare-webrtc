@@ -161,12 +161,7 @@ export const makeSessionManager = (
             if (input === undefined) {
               return yield* Effect.die(`No pull request for ${key}`);
             }
-            // The acquire step cannot be interrupted: a track that the SFU
-            // gives is always closed again.
-            return yield* Effect.acquireRelease(
-              negotiator.pull(input),
-              (result) => negotiator.close(result.mid)
-            );
+            return yield* negotiator.pull(input);
           })
       });
 
