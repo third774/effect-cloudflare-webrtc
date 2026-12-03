@@ -56,7 +56,8 @@ const RoomSocketRoute = HttpRouter.add(
 )
 
 // The browser's WebRTC negotiation with the Realtime SFU, signed with the
-// app's token on the way through.
+// app's token on the way through. The browser also gets short-lived TURN
+// credentials here, so that restrictive networks can connect.
 const PartyTracksRoute = HttpRouter.add(
   "*",
   "/partytracks/*",
@@ -66,6 +67,8 @@ const PartyTracksRoute = HttpRouter.add(
       routePartyTracksRequest({
         appId: env.SFU_APP_ID,
         token: env.SFU_APP_TOKEN,
+        turnServerAppId: env.TURN_SERVER_APP_ID,
+        turnServerAppToken: env.TURN_SERVER_APP_TOKEN,
         request,
         lockSessionToInitiator: true
       })

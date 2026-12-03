@@ -22,6 +22,9 @@ importers:
       effect:
         specifier: 4.2.0
         version: 4.2.0
+      good-grid:
+        specifier: ^1.1.5
+        version: 1.1.5
       partytracks-effect:
         specifier: workspace:*
         version: link:../../packages/partytracks-effect
@@ -1645,6 +1648,10 @@ packages:
   get-tsconfig@4.14.3:
     resolution: {integrity: sha512-++QEw4DIY7WGoukz+/+A/8dGYPT9l9yIadnmSgZ8Rjr3YVSVDipQSO9CdnJo9ePqFqUUqh+wk9uIaoiAwsiPkA==}
 
+  good-grid@1.1.5:
+    resolution: {integrity: sha512-Z4h9xLxXa5rBs8rQMd8F/1Ie71DOEcowzArKBl4Eug10ACLDlH5yQ+yIUbgKduMFSHrBDtKCzmKvryBGcVMXFQ==}
+    engines: {node: '>=14.16'}
+
   hookable@6.1.2:
     resolution: {integrity: sha512-+abwxtiEA52GCVIsQqut3S/uKTbUwYIp4Pe/vv+6py5XiXBCqMZHg6pA6Y5qhgLSEys0/cYuPbO0z1QFj5ZCmg==}
 
@@ -3248,6 +3255,8 @@ snapshots:
   get-tsconfig@4.14.3:
     dependencies:
       resolve-pkg-maps: 1.0.0
+
+  good-grid@1.1.5: {}
 
   hookable@6.1.2: {}
 

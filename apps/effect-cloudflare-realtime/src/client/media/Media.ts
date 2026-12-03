@@ -91,7 +91,9 @@ export class Media extends Context.Service<Media, {
     Effect.gen(function*() {
       const partyTracks = yield* PartyTracks
       const mediaDevices = yield* MediaDevices
-      const microphone = yield* Mic.make({ broadcasting: true })
+      // In dev mode, the microphone starts muted, so that tabs on one
+      // computer do not send each other echoes.
+      const microphone = yield* Mic.make({ broadcasting: !import.meta.env.DEV })
       const camera = yield* Camera.make({ broadcasting: true })
       const screenshare = yield* Screenshare.make({ audio: true })
 

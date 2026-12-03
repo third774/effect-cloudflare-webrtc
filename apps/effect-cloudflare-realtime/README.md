@@ -48,6 +48,10 @@ Browser (Effect UI)                     Worker (Effect HttpRouter)
   `Stream`. It reconnects after a drop with its resume token, sends a
   heartbeat that the room answers without waking up, and opens a new socket
   when the room stops answering.
+- `src/client/room/layout.ts` – places the video tiles with
+  [good-grid](https://github.com/vaibhavshn/good-grid): 16:9 tiles, as large
+  as the measured area permits. The call measures its camera area and its
+  screen share area with a `ResizeObserver`.
 - `src/client/pages` and `src/client/room/components` – the Effect UI
   components.
 
@@ -166,12 +170,16 @@ runtime's `cluster_messages` and `cluster_replies` tables
 
 ## Run it locally
 
-The Worker needs a Realtime SFU app. Create one with the Cloudflare CLI and
-put its ID and secret in `.dev.vars` (see `.dev.vars.example`):
+The Worker needs a Realtime SFU app and a TURN key. Create them with the
+Cloudflare CLI and put their IDs and secrets in `.dev.vars` (see
+`.dev.vars.example`):
 
 ```sh
-cf realtime sfu apps create --name effect-cloudflare-realtime
+cf realtime sfu apps create --name effect-cloudflare-realtime    # SFU_APP_ID, SFU_APP_TOKEN
+cf realtime turn keys create --name effect-cloudflare-realtime   # TURN_SERVER_APP_ID, TURN_SERVER_APP_TOKEN
 ```
+
+The CLI shows the secret of each one only when it creates it.
 
 Then, from the repository root:
 
@@ -187,7 +195,8 @@ The app imports the build of `packages/partytracks-effect` (its `dist`
 folder). After a change to the package, run `pnpm build:packages` and
 restart `pnpm dev`.
 
-Open a room in two browser windows to talk to yourself.
+Open a room in two browser windows to talk to yourself. In dev mode, the
+microphone starts muted, so that the tabs do not send each other echoes.
 
 After a change to the Worker code, restart `pnpm dev`. The cluster's
 initializer can be set only once per isolate, so a hot reload of the Worker
@@ -196,7 +205,7 @@ fails with "the Durable Object initializer is already set".
 ## Deploy
 
 `cloudflare.config.ts` selects the account. Deploy from this folder and
-upload the SFU credentials as secrets:
+upload the SFU and TURN credentials as secrets:
 
 ```sh
 pnpm --dir ../.. build:packages
@@ -205,11 +214,8 @@ cf deploy --secrets-file .dev.vars
 
 ## Notes
 
-- `/partytracks/*` signs requests with the SFU token for anyone who can reach
-  the Worker. Put the app behind Cloudflare Access or add your own auth
-  before you share it widely.
-- Without a TURN server, some restrictive networks can't connect. Add
-  `TURN_SERVER_APP_ID` and `TURN_SERVER_APP_TOKEN` and pass them to
-  `routePartyTracksRequest` in `src/worker/index.ts` to enable it.
+- `/partytracks/*` signs requests with the SFU token and gives TURN
+  credentials to anyone who can reach the Worker. Put the app behind
+  Cloudflare Access or add your own auth before you share it widely.
 - Effect UI is in public preview and is installed from pkg.pr.new snapshots
   (see `package.json`).

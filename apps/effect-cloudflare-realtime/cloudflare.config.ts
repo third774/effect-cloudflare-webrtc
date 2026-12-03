@@ -21,6 +21,8 @@ export default defineConfig({
 		env: {
 			SFU_APP_ID: bindings.secret(),
 			SFU_APP_TOKEN: bindings.secret(),
+			TURN_SERVER_APP_ID: bindings.secret(),
+			TURN_SERVER_APP_TOKEN: bindings.secret(),
 		},
 	},
 });

@@ -10,10 +10,11 @@ import {
 import { Command, Component, Mount, Subscription, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import { Button, Input, Toggle } from "@effect/ui-kit"
-import { Effect, Layer, Schema, Stream } from "effect"
+import { Effect, Layer, Queue, Schema, Stream } from "effect"
 import { Icon } from "../../components/Icon.ts"
 import { LocalMedia, Media } from "../../media/Media.ts"
 import { PlayRemoteAudio, ShowLocalVideo, ShowRemoteVideo } from "../../media/mounts.ts"
+import { noSize, type Placement, placeTiles, Size } from "../layout.ts"
 import { type ConnectionEvent, RoomConnection } from "../RoomConnection.ts"
 
 export const CallMessage = UiSchema.TaggedEnum({
@@ -38,7 +39,8 @@ export const CallMessage = UiSchema.TaggedEnum({
   CompletedCopyRoomLink: { copied: Schema.Boolean },
   CompletedCopiedNoticeDelay: {},
   UpdatedChatDraft: { value: Schema.String },
-  SubmittedChatForm: {}
+  SubmittedChatForm: {},
+  ResizedStageArea: { area: Schema.Literals(["focus", "grid"]), size: Size }
 })
 
 // What the call asks of the page around it, which owns the devices.
@@ -100,6 +102,27 @@ const FollowChat = Mount.make(
     )
 )
 
+// Reports the size of the element now and after each change.
+const MeasureSize = Mount.makeStream(
+  "MeasureSize",
+  {},
+  (node: HTMLElement) =>
+    Stream.callback<Size>((queue) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const observer = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+              Queue.offerUnsafe(queue, { width: entry.contentRect.width, height: entry.contentRect.height })
+            }
+          })
+          observer.observe(node)
+          return observer
+        }),
+        (observer) => Effect.sync(() => observer.disconnect())
+      )
+    )
+)
+
 const toMessage = (event: ConnectionEvent) => {
   switch (event._tag) {
     case "Connecting":
@@ -134,7 +157,9 @@ const CallModel = Schema.Struct({
   chatOpen: Schema.Boolean,
   chatDraft: Schema.String,
   unreadChat: Schema.Number,
-  copyNotice: Schema.Literals(["None", "Copied", "Failed"])
+  copyNotice: Schema.Literals(["None", "Copied", "Failed"]),
+  // The measured areas of the stage: the shared screens and the cameras.
+  stage: Schema.Struct({ focus: Size, grid: Size })
 })
 type CallModel = typeof CallModel.Type
 
@@ -171,7 +196,9 @@ const statusOf = (local: LocalMedia, handRaised: boolean): MediaStatus => ({
   handRaised
 })
 
-const tileView = CallDef.fragment((h, tile: Tile) => {
+const px = (value: number) => `${value}px`
+
+const tileView = CallDef.fragment((h, tile: Tile, placement: Placement) => {
   const showVideo = tile.kind === "screen" || tile.status.videoEnabled
   const video = !showVideo
     ? null
@@ -191,6 +218,12 @@ const tileView = CallDef.fragment((h, tile: Tile) => {
 
   return h.figure.key(tile.key)
     .class("tile", tile.kind, tile.status.handRaised && tile.kind === "camera" && "hand", !tile.connected && "away")
+    .style({
+      top: px(placement.top),
+      left: px(placement.left),
+      width: px(placement.width),
+      height: px(placement.height)
+    })
     .children(
       video ?? h.div.class("avatar").attr("aria-hidden", "true").children(initials(tile.name) || "?"),
       h.figcaption.class("tile-label").children(
@@ -205,6 +238,14 @@ const tileView = CallDef.fragment((h, tile: Tile) => {
       )
     )
 })
+
+// The tiles of one area of the stage. Before the area is measured, it shows
+// no tiles, so that the tiles do not grow from nothing.
+const stageTiles = CallDef.fragment((h, area: Size, tiles: ReadonlyArray<Tile>) =>
+  area.width === 0 || area.height === 0
+    ? []
+    : placeTiles(area, tiles).map(({ item, placement }) => tileView(h, item, placement))
+)
 
 const chatView = CallDef.fragment((h, model: CallModel) =>
   h.aside.class("chat").attr("aria-label", "Chat").children(
@@ -275,7 +316,8 @@ export const CallNoDeps = CallDef.make({
     chatOpen: false,
     chatDraft: "",
     unreadChat: 0,
-    copyNotice: "None"
+    copyNotice: "None",
+    stage: { focus: noSize, grid: noSize }
   }),
   update: {
     StartedConnecting: ($) =>
@@ -305,7 +347,9 @@ export const CallNoDeps = CallDef.make({
     SubmittedChatForm: ($) => {
       const text = $.model.chatDraft.trim()
       return text === "" ? $.model : $.evolve({ chatDraft: "" }).run(PostChat.make({ text }))
-    }
+    },
+    ResizedStageArea: ($, { area, size }) =>
+      $.evolve({ stage: (stage) => area === "focus" ? { ...stage, focus: size } : { ...stage, grid: size } })
   },
   subscriptions: ({ model, props }) => [
     Subscription.make(
@@ -395,10 +439,13 @@ export const CallNoDeps = CallDef.make({
           )
       ),
       h.main.class("stage", screens.length > 0 && "presenting").children(
-        screens.length > 0 && h.div.class("focus").children(screens.map((tile) => tileView(h, tile))),
-        h.div.class("grid").attr("data-count", String(Math.min(cameras.length, 9))).children(
-          cameras.map((tile) => tileView(h, tile))
-        )
+        screens.length > 0 &&
+          h.div.class("focus")
+            .onMount(MeasureSize().pipe(Mount.map((size) => CallMessage.ResizedStageArea({ area: "focus", size }))))
+            .children(stageTiles(h, model.stage.focus, screens)),
+        h.div.class("grid")
+          .onMount(MeasureSize().pipe(Mount.map((size) => CallMessage.ResizedStageArea({ area: "grid", size }))))
+          .children(stageTiles(h, model.stage.grid, cameras))
       ),
       model.chatOpen && chatView(h, model),
       h.audio.class("audio-sink").attr("aria-hidden", "true").onMount(PlayRemoteAudio({ tracks: audioTracks })),
