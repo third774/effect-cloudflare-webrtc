@@ -81,6 +81,8 @@ export class FakeSender implements RTCRtpSender {
   readonly parametersSet: Array<RTCRtpEncodingParameters[]> = [];
   /** Set to make the next `replaceTrack` or `setParameters` reject. */
   failNext: Error | undefined = undefined;
+  /** Set to make the next `replaceTrack` never end. */
+  hangNextReplaceTrack = false;
   private encodings: RTCRtpEncodingParameters[];
 
   constructor(
@@ -116,6 +118,10 @@ export class FakeSender implements RTCRtpSender {
   replaceTrack(withTrack: MediaStreamTrack | null): Promise<void> {
     const failure = this.takeFailure();
     if (failure) return Promise.reject(failure);
+    if (this.hangNextReplaceTrack) {
+      this.hangNextReplaceTrack = false;
+      return new Promise(() => {});
+    }
     this.track = withTrack;
     this.replacedTracks.push(withTrack);
     return Promise.resolve();
@@ -158,6 +164,8 @@ export class FakeTransceiver implements RTCRtpTransceiver {
   currentDirection: RTCRtpTransceiverDirection | null = null;
   mid: string | null = null;
   stopped = false;
+  /** Called at each `stop`, for tests that record the order. */
+  onStop: (() => void) | undefined = undefined;
   readonly receiver: FakeReceiver;
   readonly sender: FakeSender;
 
@@ -173,6 +181,7 @@ export class FakeTransceiver implements RTCRtpTransceiver {
 
   setCodecPreferences(): void {}
   stop(): void {
+    this.onStop?.();
     this.stopped = true;
     this.direction = "stopped";
   }
@@ -250,9 +259,12 @@ export class FakePeerConnection
   private nextMid = 0;
   private midsOfPendingOffer: FakeTransceiver[] = [];
   private failures = new Map<FailableOperation, Error>();
+  private hangs = new Set<FailableOperation>();
 
   /** Called at each `createOffer`, before the offer is made. */
   onCreateOffer: () => void = () => {};
+  /** Called at each `stop` of a transceiver of this connection. */
+  onTransceiverStop: () => void = () => {};
   /** The `sendsData` value of each new sender. */
   sendersSendData = true;
 
@@ -265,6 +277,11 @@ export class FakePeerConnection
   /** Makes the next call of the operation reject. */
   failNext(operation: FailableOperation, error = new Error(operation)): void {
     this.failures.set(operation, error);
+  }
+
+  /** Makes the next call of the operation never end. */
+  hangNext(operation: FailableOperation): void {
+    this.hangs.add(operation);
   }
 
   setConnectionState(state: RTCPeerConnectionState): void {
@@ -294,6 +311,11 @@ export class FakePeerConnection
     if (failure === undefined) return undefined;
     this.failures.delete(operation);
     return Promise.reject(failure);
+  }
+
+  private hang(operation: FailableOperation): Promise<never> | undefined {
+    if (!this.hangs.delete(operation)) return undefined;
+    return new Promise(() => {});
   }
 
   private setSignalingState(state: RTCSignalingState): void {
@@ -336,6 +358,7 @@ export class FakePeerConnection
       init.sendEncodings ?? []
     );
     transceiver.sender.sendsData = this.sendersSendData;
+    transceiver.onStop = () => this.onTransceiverStop();
     this.transceivers.push(transceiver);
     this.operations.push("addTransceiver");
     return transceiver;
@@ -355,7 +378,9 @@ export class FakePeerConnection
     this.operations.push("createOffer");
     this.onCreateOffer();
     return (
-      this.fail("createOffer") ?? Promise.resolve({ type: "offer", sdp: "{}" })
+      this.hang("createOffer") ??
+      this.fail("createOffer") ??
+      Promise.resolve({ type: "offer", sdp: "{}" })
     );
   }
 
