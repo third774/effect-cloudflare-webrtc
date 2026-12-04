@@ -2,7 +2,6 @@ import { bindings, defineConfig, exports } from "cf/config";
 import * as entrypoint from "./src/worker/index.ts" with { type: "cf-worker" };
 
 export default defineConfig({
-	accountId: "4ed030ab35405307ae83dd0522c118bb",
 	worker: {
 		name: "effect-cloudflare-realtime",
 		compatibilityDate: "2026-10-23",

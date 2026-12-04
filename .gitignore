@@ -8,3 +8,6 @@ dist/
 !.env.example
 *.log
 .DS_Store
+
+# Made by `pnpm pack` from the README of the repository
+packages/effect-cloudflare-webrtc/README.md

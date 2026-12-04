@@ -3,7 +3,7 @@
 **Status: implemented (`src/client`, `src/react`, `src/server`). The exact
 types are in the source files. The differences from this page are in
 [06](./06-open-questions.md), "Changes in part 3". The usage and the
-migration table are also in the [README](../README.md) of the package.**
+migration table are also in the [README](../../../README.md) of the repository.**
 
 Entry points: `effect-cloudflare-webrtc/client`, `effect-cloudflare-webrtc/react`, `effect-cloudflare-webrtc/server`
 (Q-01).

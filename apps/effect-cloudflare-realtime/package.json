@@ -6,6 +6,7 @@
 		"dev": "cf dev",
 		"build": "cf build",
 		"deploy": "cf deploy",
+		"setup:realtime": "node scripts/setup-realtime.mjs",
 		"typecheck": "cf workers types && tsc -p tsconfig.json && tsc -p tsconfig.client.json",
 		"test": "vitest run"
 	},

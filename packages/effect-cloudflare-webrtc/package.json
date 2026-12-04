@@ -1,7 +1,6 @@
 {
   "name": "effect-cloudflare-webrtc",
   "version": "0.0.0",
-  "private": true,
   "description": "The next version of partytracks, built on Effect. In development.",
   "type": "module",
   "exports": {
@@ -41,11 +40,13 @@
     "check:lint": "oxlint",
     "check:browser": "tsx browser/run.ts",
     "live": "tsx live/run.ts",
-    "size": "tsx scripts/size.ts"
+    "size": "tsx scripts/size.ts",
+    "prepack": "tsx scripts/readme.ts",
+    "postpack": "rm -f README.md"
   },
   "repository": {
     "type": "git",
-    "url": "git://github.com/third774/effect-calls.git",
+    "url": "git://github.com/third774/effect-cloudflare-webrtc.git",
     "directory": "packages/effect-cloudflare-webrtc"
   },
   "files": [

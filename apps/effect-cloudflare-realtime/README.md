@@ -1,5 +1,9 @@
 # Effect Cloudflare Realtime
 
+An example and a playground for the library `effect-cloudflare-webrtc`. To
+learn how to use the library, read the
+[README of the repository](../../README.md).
+
 A video conferencing app on Cloudflare. Each room is its own Durable Object,
 audio and video go through Cloudflare Realtime (SFU) with
 [`effect-cloudflare-webrtc`](../../packages/effect-cloudflare-webrtc), the browser UI is
@@ -331,24 +335,94 @@ is down or is made again, the status is `Poor` at once.
 
 ## Run it locally
 
-The Worker needs a Realtime SFU app and a TURN key. Create them with the
-Cloudflare CLI and put their IDs and secrets in `.dev.vars` (see
-`.dev.vars.example`):
+### Set up the SFU app and the TURN key
+
+The Worker needs a Realtime SFU app and a TURN key. Their IDs and secrets
+go in `.dev.vars` in this folder. Git ignores this file. Use the
+[Cloudflare CLI](https://developers.cloudflare.com/cf/) (`cf`) to create
+them, not Wrangler or the dashboard. Run these commands from the
+repository root:
+
+1. Install the dependencies. The app has `cf` as a dev dependency, so the
+   `pnpm` scripts can run it. To run `cf` yourself in any folder, also
+   install it globally with `npm install --global cf`.
+
+   ```sh
+   pnpm install
+   ```
+
+2. Log in to Cloudflare. The command opens a browser. Then make sure that
+   you see the account that you want to use:
+
+   ```sh
+   cf auth login
+   cf auth whoami
+   ```
+
+3. Create the SFU app and the TURN key, and write `.dev.vars`:
+
+   ```sh
+   pnpm setup:realtime                                      # a login with one account
+   CLOUDFLARE_ACCOUNT_ID=<account id> pnpm setup:realtime   # a login with more than one account
+   pnpm setup:realtime --profile <name>                     # another cf login (named profile)
+   ```
+
+4. Make sure that `.dev.vars` has the four names. This command shows only
+   the names:
+
+   ```sh
+   cut -d= -f1 apps/effect-cloudflare-realtime/.dev.vars
+   ```
+
+The script `scripts/setup-realtime.mjs` never shows a secret, so you can
+let a coding agent run it. It does these steps:
+
+- It creates an SFU app and a TURN key, each with the name
+  `effect-cloudflare-realtime`. It skips each one that `.dev.vars`
+  already has. Each one that it creates is a new resource in the account.
+- It writes their IDs and secrets to `.dev.vars`, as soon as `cf` returns
+  them, because Cloudflare shows a secret only when it creates the app or
+  the key:
+
+  | `cf` result         | `.dev.vars`             |
+  | ------------------- | ----------------------- |
+  | SFU app `uid`       | `SFU_APP_ID`            |
+  | SFU app `secret`    | `SFU_APP_TOKEN`         |
+  | TURN key `uid`      | `TURN_SERVER_APP_ID`    |
+  | TURN key `secret`   | `TURN_SERVER_APP_TOKEN` |
+
+- It also writes the SFU values to `packages/effect-cloudflare-webrtc/live/.env`,
+  which the package's `pnpm live` tests need, if that file does not
+  have them yet.
+- Only your user can read the two files.
+
+**The account.** `cloudflare.config.ts` does not set an account. `cf`
+uses the `CLOUDFLARE_ACCOUNT_ID` environment variable, or else the only
+account that your login can access (see
+[Select an account](https://developers.cloudflare.com/cf/get-started/#select-an-account)).
+If your login can access more than one account, `cf` asks you which one to
+use, each time. It cannot ask in the setup script, in an agent's shell or
+in CI. There, it stops and lists your accounts. Then set
+`CLOUDFLARE_ACCOUNT_ID` to the ID of one of them. A
+[named profile](https://developers.cloudflare.com/cf/get-started/#use-named-profiles)
+whose login can access only one account also prevents the question. A 403
+error (`[10000] Authentication error`) means that your login has no access
+to the account.
+
+**Coding agents.** The page
+[Use cf with coding agents](https://developers.cloudflare.com/cf/agents/)
+tells how an agent finds and runs `cf` commands: `cf cli search` finds a
+command, and `--dry-run` shows what a command changes before it changes it.
+
+### Run the dev server
+
+From the repository root:
 
 ```sh
-cf realtime sfu apps create --name effect-cloudflare-realtime    # SFU_APP_ID, SFU_APP_TOKEN
-cf realtime turn keys create --name effect-cloudflare-realtime   # TURN_SERVER_APP_ID, TURN_SERVER_APP_TOKEN
-```
-
-The CLI shows the secret of each one only when it creates it.
-
-Then, from the repository root:
-
-```sh
-pnpm install
 pnpm dev          # builds effect-cloudflare-webrtc, then cf dev at http://localhost:5173
 pnpm typecheck    # effect-cloudflare-webrtc, the Worker and the browser code
 pnpm test         # effect-cloudflare-webrtc, the reducer, the entity handlers and the resume handshake (Node)
+pnpm build        # production build of effect-cloudflare-webrtc and the app
 node apps/effect-cloudflare-realtime/scripts/room-check.mjs basic   # presence rules against the running dev server
 ```
 
@@ -401,13 +475,20 @@ seconds after each failure.
 
 ## Deploy
 
-`cloudflare.config.ts` selects the account. Deploy from this folder and
-upload the SFU and TURN credentials as secrets:
+Deploy from this folder. The first deploy uploads the SFU and TURN
+credentials from `.dev.vars` as Worker secrets. The Worker keeps them, so
+later deploys do not need `--secrets-file`:
 
 ```sh
 pnpm --dir ../.. build:packages
 cf deploy --secrets-file .dev.vars
 ```
+
+`cf deploy` selects the account in the same way as the setup (see
+[The account](#set-up-the-sfu-app-and-the-turn-key)): `CLOUDFLARE_ACCOUNT_ID`,
+or else the only account of your login, or else it asks you. Add
+`--profile <name>` to deploy with another `cf` login. The SFU app and the
+TURN key do not have to be in the account of the Worker.
 
 ## Notes
 

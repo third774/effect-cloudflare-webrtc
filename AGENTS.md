@@ -41,42 +41,15 @@ When Docker is not running, use the `jaeger` binary from the [Jaeger releases](h
 
 ### Set up the SFU and TURN secrets
 
-The dev server needs a Realtime SFU app and a TURN key. Their IDs and secrets go in `apps/effect-cloudflare-realtime/.dev.vars`. Git ignores this file. `.dev.vars.example` shows the four names. Do not read the file, and do not print the secrets.
+The dev server needs a Realtime SFU app and a TURN key. Their IDs and secrets go in `apps/effect-cloudflare-realtime/.dev.vars`. The steps are in "Set up the SFU app and the TURN key" in `apps/effect-cloudflare-realtime/README.md`. Follow these rules:
 
-Do these steps only when `.dev.vars` does not exist, or when the user tells you to. Each run makes a new SFU app and a new TURN key in the account.
-
-1. Run the `cf` commands in `apps/effect-cloudflare-realtime`. There, they use the account in `cloudflare.config.ts`. The user that is logged in must have access to that account. Use `cf auth whoami` to see the accounts of the user. If you are not logged in, tell the user to run `cf auth login`. An `[10000] Authentication error` (403) means that the login has no access to the account.
-2. Make the app and the key, and write `.dev.vars`. The commands keep the output out of the terminal, because the output contains the secrets:
-
-   ```sh
-   cd apps/effect-cloudflare-realtime
-   test ! -e .dev.vars &&
-   sfu=$(cf realtime sfu apps create --name effect-cloudflare-realtime) &&
-   turn=$(cf realtime turn keys create --name effect-cloudflare-realtime) &&
-   SFU="$sfu" TURN="$turn" node -e '
-     const sfu = JSON.parse(process.env.SFU)
-     const turn = JSON.parse(process.env.TURN)
-     const lines = [
-       `SFU_APP_ID=${sfu.uid}`,
-       `SFU_APP_TOKEN=${sfu.secret}`,
-       `TURN_SERVER_APP_ID=${turn.uid}`,
-       `TURN_SERVER_APP_TOKEN=${turn.secret}`
-     ]
-     require("node:fs").writeFileSync(".dev.vars", lines.join("\n") + "\n", { mode: 0o600, flag: "wx" })
-   '
-   unset sfu turn
-   ```
-
-   The output of each command is JSON with `uid` (the ID) and `secret`. Cloudflare shows the secret only when it makes the app or the key. The `test` command stops the commands before they make anything if `.dev.vars` exists. The `wx` flag also prevents writing over the file.
-3. Check that the file has the four names. This command shows only the names:
-
-   ```sh
-   cut -d= -f1 .dev.vars
-   ```
-
-4. Restart `pnpm dev`, so that it reads the new values.
-
-To deploy, upload the same values as Worker secrets: `cf deploy --secrets-file .dev.vars` in `apps/effect-cloudflare-realtime`. Deploy only when the user tells you to.
+- Use the [Cloudflare CLI](https://developers.cloudflare.com/cf/) (`cf`). Do not use Wrangler or the dashboard. To find a `cf` command, use `cf cli search "<task>"`.
+- Do not read `.dev.vars` or `packages/effect-cloudflare-webrtc/live/.env`, and do not print the secrets. To check `.dev.vars`, show only the names: `cut -d= -f1 apps/effect-cloudflare-realtime/.dev.vars`.
+- Make the app and the key only with `pnpm setup:realtime`, because it keeps the secrets out of the terminal. Run it only when `.dev.vars` does not have the four names, or when the user tells you to. Each value that it adds is a new resource in the account.
+- If you are not logged in, tell the user to run `cf auth login`. Do not log in for the user.
+- If `cf` stops because the login can access more than one account, show the account names to the user and ask which one to use. Then set `CLOUDFLARE_ACCOUNT_ID` for the command. Do not add `accountId` to `cloudflare.config.ts`.
+- After `.dev.vars` changes, restart `pnpm dev`, so that it reads the new values.
+- Deploy only when the user tells you to (see "Deploy" in the app README).
 
 ### Drive the app in a browser
 

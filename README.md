@@ -1,22 +1,354 @@
-# effect-cloudflare-realtime
+# effect-cloudflare-webrtc
 
-A pnpm workspace with two projects:
+`effect-cloudflare-webrtc` pushes and pulls audio and video tracks with the
+[Cloudflare Realtime SFU](https://developers.cloudflare.com/realtime/sfu/).
+It does the WebRTC negotiation, the reconnects, the device selection, and
+the mute behavior. It is the next version of
+[`partytracks`](https://github.com/cloudflare/partykit/tree/main/packages/partytracks).
 
-| Folder                                                                     | What it is                                                                                         |
-| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| [`apps/effect-cloudflare-realtime`](./apps/effect-cloudflare-realtime)     | A video conferencing app on Cloudflare Workers, Durable Objects and the Realtime SFU, with Effect. |
-| [`packages/effect-cloudflare-webrtc`](./packages/effect-cloudflare-webrtc) | WebRTC on Effect: push and pull media tracks with the Realtime SFU. The app imports it.           |
+This guide uses the plain client API, which works in each application. For
+an application that is built with [Effect](https://effect.website), use the
+[Effect API](#effect-api) instead.
 
-The app imports the build of the package (`packages/effect-cloudflare-webrtc/dist`).
-The root scripts build the package first:
+| Entry point                              | For                                                            |
+| ---------------------------------------- | -------------------------------------------------------------- |
+| `effect-cloudflare-webrtc/client`        | The plain client API, for applications that do not use Effect. |
+| `effect-cloudflare-webrtc/react`         | React hooks for the plain client API.                          |
+| `effect-cloudflare-webrtc/server`        | The route that adds the SFU app token.                         |
+| `effect-cloudflare-webrtc/effect/client` | The Effect API, for applications that are built with Effect.   |
+
+An application has two parts:
+
+1. A server route, for example in a Cloudflare Worker, that sends the
+   requests of the browser to the Realtime API with the SFU app token.
+2. The client in the browser, which pushes the local tracks and pulls the
+   tracks of the other users.
+
+The library does not send the track metadata from one user to another. Use
+your own channel for this, for example a WebSocket or a Durable Object.
+
+## Install
+
+```sh
+npm install effect-cloudflare-webrtc effect
+```
+
+`effect` (version 4) is a peer dependency, also for the plain client API.
+
+The package is not on npm yet. Until it is, build it from this repository
+and install the tarball:
+
+```sh
+git clone https://github.com/third774/effect-cloudflare-webrtc.git
+cd effect-cloudflare-webrtc
+pnpm install
+pnpm build:packages
+pnpm --dir packages/effect-cloudflare-webrtc pack --pack-destination <your project>
+cd <your project>
+npm install ./effect-cloudflare-webrtc-0.0.0.tgz effect
+```
+
+## Create the SFU app and the TURN key
+
+The server route needs a Realtime SFU app. A TURN key is optional, but
+without it, users behind strict firewalls cannot connect. Create both with
+the [Cloudflare CLI](https://developers.cloudflare.com/cf/) (`cf`). Do not
+use Wrangler or the dashboard.
+
+```sh
+npm install --global cf
+cf auth login
+```
+
+`cf` returns each one as JSON with a `uid` (the ID) and a `secret` (the
+token). Cloudflare shows the secret only when it creates the app or the
+key. These commands write both values to `.dev.vars`, and they never show
+the secret in the terminal, so a coding agent can run them:
+
+```sh
+save='let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const{uid,secret}=JSON.parse(s);require("node:fs").appendFileSync(".dev.vars",`${process.argv[1]}_ID=${uid}\n${process.argv[1]}_TOKEN=${secret}\n`,{mode:0o600})})'
+cf realtime sfu apps create --name my-app | node -e "$save" SFU_APP            # SFU_APP_ID, SFU_APP_TOKEN
+cf realtime turn keys create --name my-app | node -e "$save" TURN_SERVER_APP   # TURN_SERVER_APP_ID, TURN_SERVER_APP_TOKEN
+cut -d= -f1 .dev.vars   # shows only the names
+```
+
+- Add `.dev.vars` to `.gitignore`. A coding agent must not read it.
+- `cf dev` reads `.dev.vars` as the Worker's local secrets. To upload them
+  to the deployed Worker, run `cf deploy --secrets-file .dev.vars`.
+- `cf` uses the account in the `CLOUDFLARE_ACCOUNT_ID` environment
+  variable, or `accountId` in `cloudflare.config.ts`, or else the only
+  account of your login. If your login can access more than one account,
+  `cf` asks which one to use. In a pipe, in an agent's shell or in CI, it
+  cannot ask: it stops and lists the accounts. Then set
+  `CLOUDFLARE_ACCOUNT_ID`. See
+  [Select an account](https://developers.cloudflare.com/cf/get-started/#select-an-account).
+- A coding agent finds other `cf` commands with `cf cli search "<task>"`.
+  See [Use cf with coding agents](https://developers.cloudflare.com/cf/agents/).
+
+## Server
+
+The browser must not have the SFU app token. The client sends each request
+to a route of your server, and the route adds the token. In a Cloudflare
+Worker:
+
+```ts
+import { routeRealtimeRequest } from "effect-cloudflare-webrtc/server";
+
+interface Env {
+  SFU_APP_ID: string;
+  SFU_APP_TOKEN: string;
+  TURN_SERVER_APP_ID: string;
+  TURN_SERVER_APP_TOKEN: string;
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/realtime/")) {
+      return routeRealtimeRequest({
+        appId: env.SFU_APP_ID,
+        token: env.SFU_APP_TOKEN,
+        turnServerAppId: env.TURN_SERVER_APP_ID,
+        turnServerAppToken: env.TURN_SERVER_APP_TOKEN,
+        request
+      });
+    }
+    return new Response("Not found", { status: 404 });
+  }
+} satisfies ExportedHandler<Env>;
+```
+
+`routeRealtimeRequest` takes a standard `Request` and returns a `Response`,
+so it works in each framework, for example
+`app.all("/realtime/*", (c) => routeRealtimeRequest({ ..., request: c.req.raw }))`
+in Hono. The route must accept all methods.
+
+- Only the browser that made a session can change it
+  (`lockSessionToInitiator`, on by default). The response of `sessions/new`
+  has a `sessionToken`, and the client sends it in the
+  `X-Realtime-Session-Token` header. There is no cookie.
+- Only `Content-Type` and `Accept` go to the Realtime API. Add more with
+  `forwardHeaders`.
+- Without `turnServerAppId` and `turnServerAppToken`, the client gets only
+  public STUN servers.
+- For a route other than `/realtime/*`, set `prefix` on the server and on
+  the client. With a `prefix` on a different origin, your CORS configuration
+  must permit the `X-Realtime-Session-Token` and `Content-Type` headers.
+- The route gives TURN credentials to anyone who can reach it. Put your
+  application behind authentication, for example Cloudflare Access, before
+  you share it widely.
+
+## Client
+
+```ts
+import {
+  createAudioSink,
+  createRealtime,
+  getCamera,
+  getMic,
+  writable,
+  type TrackMetadata
+} from "effect-cloudflare-webrtc/client";
+
+const realtime = createRealtime(); // prefix: "/realtime"
+const mic = getMic();
+const camera = getCamera();
+
+// The buttons
+micButton.onclick = () => mic.toggleBroadcasting();
+mic.isBroadcasting.subscribe((isBroadcasting) => {
+  micButton.innerText = isBroadcasting ? "Mute" : "Unmute";
+});
+mic.onError((error) => console.error(error));
+
+// Push. The track is published until `close()`.
+const pushedMic = realtime.push(mic.broadcastTrack);
+const pushedCamera = realtime.push(camera.broadcastTrack);
+
+// Send the metadata to the other users, for example with a WebSocket.
+pushedMic.metadata.subscribe((metadata) => {
+  if (metadata) websocket.send(JSON.stringify({ type: "mic", metadata }));
+});
+
+// Pull, on the computer of a different user.
+const remoteCamera = writable<TrackMetadata | undefined>(undefined);
+websocket.onmessage = (event) =>
+  remoteCamera.set(JSON.parse(event.data).metadata);
+
+const pulledCamera = realtime.pull(remoteCamera, { preferredRid: "h" });
+pulledCamera.track.subscribe((track) => {
+  video.srcObject = track ? new MediaStream([track]) : null;
+});
+
+// Audio of all remote users in one element
+const sink = createAudioSink({ audioElement });
+const detach = sink.attach(realtime.pull(remoteMic).track);
+
+// Later
+await pushedCamera.close();
+await realtime.dispose();
+```
+
+`getScreenshare()` gives the screen share. It has a `video` and an `audio`
+track, and each one has its own `broadcastTrack` to push:
+`realtime.push(screenshare.video.broadcastTrack)`. Its
+`startBroadcasting()` shows the browser's prompt.
+
+### `Readable`
+
+Each value that changes is a `Readable<T>`:
+
+```ts
+interface Readable<T> {
+  get(): T; // the current value
+  subscribe(listener: (value: T) => void): () => void; // calls immediately
+}
+```
+
+It works with `useSyncExternalStore`, it is a Svelte store, and
+`rxjs.from(readable)` works. `writable(initial)` makes one that you set.
+
+### States
+
+`realtime.session`, `pushed.state`, and `pulled.state` are tagged unions.
+Use them to show the user what occurs:
+
+```ts
+pushedMic.state.subscribe((state) => {
+  if (state._tag === "Retrying") console.warn("mic push failed", state.error);
+});
+```
+
+| Push state          | Meaning                                                              |
+| ------------------- | -------------------------------------------------------------------- |
+| `WaitingForTrack`   | The source has given no track.                                       |
+| `WaitingForSession` | The session is not open, for example during a reconnect.             |
+| `Negotiating`       | The request is in progress.                                          |
+| `WaitingForData`    | The SFU accepted the track. The track has sent no data yet.          |
+| `Published`         | Other users can pull the track. The state has the `metadata`.        |
+| `Retrying`          | The last attempt failed (`error`). The next one comes after a delay. |
+| `Failed`            | No more attempts are made.                                           |
+| `Closed`            | `close()` was called.                                                |
+
+A push stays in `WaitingForData` while its track sends no data. The fallback
+audio track of `getMic()` sends no data before the first click or key press
+of the user, because the browser does not start an audio context earlier.
+
+### Mute, and the camera light
+
+`getMic()`, `getCamera()`, and `getScreenshare()` give a `broadcastTrack`
+that changes between the content track and a fallback track (silence, or
+black video). The change uses `replaceTrack`, so other users do not pull
+again.
+
+- `startBroadcasting()` / `stopBroadcasting()`: unmute and mute.
+- `enableSource()` / `disableSource()`: when the source is disabled, the
+  device is not acquired.
+- The microphone stays acquired while it is muted, so that the unmute is
+  immediate (`retainIdleTrack`). The camera is released when it stops, so
+  that the camera light goes off.
+- `localMonitorTrack` is the content also while muted, for a "you talk while
+  you are muted" message.
+- `broadcastTrack` and `localMonitorTrack` are active only while they have a
+  subscriber. A push is a subscriber.
+
+### Connection statistics
+
+`onStats` gives a sample of the statistics of the open session every
+2 seconds. Each count and each rate is for the time since the previous
+sample. Nothing comes while no session is open, and `onStats` does not keep a
+session open.
+
+```ts
+const stop = realtime.onStats((stats) => {
+  // The round trip to the SFU, from the selected ICE candidate pair.
+  console.log(stats.transport?.roundTripTimeMillis);
+  // The packets of a pushed track that did not arrive at the SFU, from the
+  // receiver reports of the SFU. One entry for each simulcast layer.
+  for (const track of stats.sent) console.log(track.trackName, track.streams);
+  // The packets of a pulled track that did not arrive from the SFU.
+  for (const track of stats.received)
+    console.log(track.metadata.sessionId, track.packetsLost);
+});
+```
+
+A value that the browser does not give is `null`. For example, Firefox does
+not give `availableOutgoingBitrate` and `qualityLimitationReason`, and no
+browser gives `availableIncomingBitrate` for a connection to the SFU.
+
+## React
+
+```tsx
+import {
+  usePulledTrack,
+  usePushedTrack,
+  useReadable
+} from "effect-cloudflare-webrtc/react";
+
+function RemoteVideo({ metadata }: { metadata: TrackMetadata | undefined }) {
+  const { track, state } = usePulledTrack(realtime, metadata, {
+    preferredRid: "h"
+  });
+  return <Video track={track} />;
+}
+
+function MicButton() {
+  const isBroadcasting = useReadable(mic.isBroadcasting);
+  return (
+    <button onClick={() => mic.toggleBroadcasting()}>
+      {isBroadcasting ? "Mute" : "Unmute"}
+    </button>
+  );
+}
+```
+
+Make the client and the devices outside the components, or in a context.
+
+## Effect API
+
+For an application that is built with Effect, use
+`effect-cloudflare-webrtc/effect/client` instead of the plain client API.
+The plain client API is a wrapper around it. The Effect API gives services,
+layers, scopes and streams in place of callbacks and `Readable` values:
+
+```ts
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { Mic, Realtime } from "effect-cloudflare-webrtc/effect/client";
+
+const program = Effect.gen(function* () {
+  const realtime = yield* Realtime;
+  const mic = yield* Mic.make();
+  // The track is published while the scope is open.
+  const pushed = yield* realtime.push(mic.broadcastTrack);
+  yield* pushed.metadata.pipe(Stream.runForEach(sendToOtherUsers));
+});
+
+program.pipe(
+  Effect.scoped,
+  Effect.provide(Realtime.layerBrowser({ prefix: "/realtime" })),
+  Effect.runFork
+);
+```
+
+The guide to the Effect API is
+[`docs/effect-api.md`](./packages/effect-cloudflare-webrtc/docs/effect-api.md).
+It tells about the layers and their options, push and pull, the states, the
+microphone, the camera, the screen share, the audio sink, the statistics,
+the typed errors, and how to replace the services in tests.
+
+## This repository
+
+| Folder                                                                     | What it is                                                                                                                                                              |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`packages/effect-cloudflare-webrtc`](./packages/effect-cloudflare-webrtc) | The library. Its [`DEVELOPMENT.md`](./packages/effect-cloudflare-webrtc/DEVELOPMENT.md) tells how to develop and test it. Its `wiki/` has the design and the decisions. |
+| [`apps/effect-cloudflare-realtime`](./apps/effect-cloudflare-realtime)     | A video call app that uses the library, as an example and a playground. Its README tells how to set it up and run it.                                                   |
+
+From the repository root:
 
 ```sh
 pnpm install
-pnpm dev              # builds the package, then runs the app at http://localhost:5173
-pnpm typecheck        # builds the package, then type-checks all projects
-pnpm test             # the tests of all projects
-pnpm build            # builds all projects
-pnpm build:packages   # builds only the packages
+pnpm typecheck   # builds the library, then type-checks the library and the app
+pnpm test        # the tests of the library and the app
+pnpm build       # builds the library and the app
 ```
-
-See the README of each project for more.

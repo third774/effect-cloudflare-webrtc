@@ -245,7 +245,7 @@ client is 16.4 kB gzip for a representative application (spike S-3).
 1. Do checkpoint B (above) with `fixtures/partytracks-next`, which uses the
    plain API. It has the same page as `fixtures/partytracks`.
 2. Use `fixtures/video-echo-next` (React hooks).
-3. Read the [README](../README.md) of the package: the usage and the
+3. Read the [README](../../../README.md) of the repository: the usage and the
    migration table.
 4. Read "Changes in part 3" in [06](./06-open-questions.md).
 
