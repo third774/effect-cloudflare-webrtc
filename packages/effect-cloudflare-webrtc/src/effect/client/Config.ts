@@ -115,7 +115,10 @@ export function resolveConfig(config: RealtimeConfig = {}): ResolvedConfig {
           ? headers
           : () => headers,
     iceServers: config.iceServers,
-    maxApiHistory: Math.max(1, config.maxApiHistory ?? 100),
+    maxApiHistory:
+      config.maxApiHistory === undefined || Number.isNaN(config.maxApiHistory)
+        ? 100
+        : Math.max(1, Math.floor(config.maxApiHistory)),
     tracePropagation: config.tracePropagation ?? true,
     sessionRetry: config.sessionRetry ?? defaultRetrySchedule,
     trackRetry: config.trackRetry ?? defaultRetrySchedule,

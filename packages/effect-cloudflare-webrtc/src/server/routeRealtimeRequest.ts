@@ -163,16 +163,17 @@ const defaultIceServers = [
   { urls: ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:53"] }
 ];
 
-const encodedSeparator = /%2f|%5c/i;
+const encodedSeparator = /%2f|%5c|%3b/i;
 const dotSegment = /^(?:\.|%2e){1,2}$/i;
 
 /**
- * True if the path has an encoded separator or a dot segment. A proxy that
- * decodes and resolves such a path can reach another session, or a path
- * outside `/sessions/`.
+ * True if the path has an encoded separator, a `;` or a dot segment. A proxy
+ * that decodes and resolves such a path can reach another session, or a path
+ * outside `/sessions/`. A `;` is refused because a proxy can remove the
+ * parameters of a segment: `..;x` becomes `..`.
  */
 export function pathEscapesSession(path: string): boolean {
-  if (path.includes("\\") || encodedSeparator.test(path)) return true;
+  if (/[\\;]/.test(path) || encodedSeparator.test(path)) return true;
   return path.split("/").some((segment) => dotSegment.test(segment));
 }
 

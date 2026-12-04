@@ -67,6 +67,7 @@
     "@types/react-dom": "^19.2.3",
     "effect": "4.2.0",
     "esbuild": "^0.27.3",
+    "fast-check": "^4.11.0",
     "jsdom": "^29.1.0",
     "oxfmt": "^0.47.0",
     "oxlint": "1.62.0",

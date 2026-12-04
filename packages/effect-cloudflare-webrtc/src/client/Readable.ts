@@ -49,6 +49,8 @@ export interface StoreOptions {
 export class Store<T> implements Writable<T> {
   private readonly listeners = new Set<(value: T) => void>();
   private deactivate: (() => void) | undefined;
+  /** Goes up with each change of the value. */
+  private version = 0;
 
   constructor(
     private value: T,
@@ -64,7 +66,14 @@ export class Store<T> implements Writable<T> {
   set = (value: T): void => {
     if (Object.is(value, this.value)) return;
     this.value = value;
-    for (const listener of [...this.listeners]) listener(value);
+    const version = ++this.version;
+    for (const listener of [...this.listeners]) {
+      // A listener set a newer value, and each listener got it.
+      if (version !== this.version) return;
+      // A listener stopped the subscription of this listener.
+      if (!this.listeners.has(listener)) continue;
+      listener(value);
+    }
   };
 
   subscribe = (listener: (value: T) => void): (() => void) => {

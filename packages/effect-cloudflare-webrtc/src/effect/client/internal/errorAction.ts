@@ -23,31 +23,37 @@ type ClassifiedError =
   | TransceiverNotFound;
 
 // From the Realtime SFU documentation. See Q-08 in wiki/06-open-questions.md.
-const actionByErrorCode: Readonly<Record<string, ErrorAction>> = {
-  unauthorized: "Fail",
-  not_found: "Fail",
-  decoding_error: "Fail",
-  invalid_params: "Fail",
-  payload_too_large: "Fail",
-  update_track_error: "Fail",
-  not_found_track_error: "Retry",
-  empty_track_error: "Retry",
-  retryable_transient_error: "Retry",
-  temporarily_unavailable_error: "Retry",
-  transport_unavailable_error: "Retry",
-  backend_error: "Retry",
-  internal_error: "Retry",
-  invalid_session_description: "ReplaceSession",
-  // From the server route (`routeRealtimeRequest`): the session token expired.
-  realtime_session_token_invalid: "ReplaceSession"
-};
+// A `Map`, so that a code such as `toString` is not found on the prototype.
+const actionByErrorCode: ReadonlyMap<string, ErrorAction> = new Map<
+  string,
+  ErrorAction
+>(
+  Object.entries({
+    unauthorized: "Fail",
+    not_found: "Fail",
+    decoding_error: "Fail",
+    invalid_params: "Fail",
+    payload_too_large: "Fail",
+    update_track_error: "Fail",
+    not_found_track_error: "Retry",
+    empty_track_error: "Retry",
+    retryable_transient_error: "Retry",
+    temporarily_unavailable_error: "Retry",
+    transport_unavailable_error: "Retry",
+    backend_error: "Retry",
+    internal_error: "Retry",
+    invalid_session_description: "ReplaceSession",
+    // From the server route (`routeRealtimeRequest`): the session token expired.
+    realtime_session_token_invalid: "ReplaceSession"
+  } satisfies Record<string, ErrorAction>)
+);
 
 function actionForCode(errorCode: string, status: number): ErrorAction {
   if (errorCode === "session_error") {
     // 425: the transport is not connected yet. 410: the session is gone.
     return status === 425 ? "Retry" : "ReplaceSession";
   }
-  return actionByErrorCode[errorCode] ?? "Retry";
+  return actionByErrorCode.get(errorCode) ?? "Retry";
 }
 
 export function errorAction(error: ClassifiedError): ErrorAction {
