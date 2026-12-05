@@ -9,6 +9,7 @@ import * as Stream from "effect/Stream";
 import { Realtime } from "../effect/client/Realtime";
 import {
   advance,
+  eventually,
   eventuallyEffect,
   makeTestEnvironment,
   waitForTag
@@ -49,6 +50,38 @@ const makeMetadataSource = Effect.gen(function* () {
 });
 
 describe("Pull", () => {
+  it.effect(
+    "a pull interrupted during negotiation becomes live on the replacement peer",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const realtime = yield* Realtime;
+        yield* waitFor(yield* realtime.pull(remote("anchor")), "Live");
+        const first = env.peerConnections.latest();
+        const gate = Promise.withResolvers<void>();
+        let blocked = false;
+        first.beforeOperation = () => {
+          blocked = true;
+          return gate.promise;
+        };
+        try {
+          const pending = yield* realtime.pull(remote("camera"));
+          yield* eventually(() => blocked);
+          first.setConnectionState("failed");
+          const live = yield* waitFor(pending, "Live", 600);
+          const replacement = env.peerConnections.latest();
+          expect(replacement).not.toBe(first);
+          expect(replacement.getTransceivers()).toContain(live.transceiver);
+          gate.resolve();
+          yield* advance(50);
+          expect(yield* pending.state.get).toBe(live);
+        } finally {
+          gate.resolve();
+        }
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
   it.effect(
     "PULL-04 PULL-07 a pull answers the offer of the SFU and gives the receiver track",
     () => {

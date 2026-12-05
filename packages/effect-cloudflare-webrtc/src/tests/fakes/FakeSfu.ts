@@ -54,6 +54,7 @@ interface FakeSession {
   nextMid: number;
   readonly pushed: Map<string, string>;
   readonly pulled: Map<string, { sessionId: string; trackName: string }>;
+  readonly preferredRids: Map<string, string>;
   readonly closed: string[];
 }
 
@@ -87,6 +88,25 @@ const heldJsonBody = (
 };
 
 export class FakeSfu {
+  // A dispatched request can outlive its caller. Return network-error before apply() to
+  // lose the request, or afterwards to lose only the acknowledgement.
+  transport?: (
+    request: RecordedRequest,
+    apply: () => FakeResponse
+  ) => Promise<FakeResponse>;
+
+  openTracks(sessionId: string) {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error("Unknown session " + sessionId);
+    const open = (mid: string) => !session.closed.includes(mid);
+    return {
+      pulls: [...session.pulled].filter(([mid]) => open(mid)),
+      pushes: [...session.pushed].filter(([mid]) => open(mid))
+    };
+  }
+
+  beforeResponse: (request: RecordedRequest) => Effect.Effect<void> = () =>
+    Effect.void;
   readonly requests: RecordedRequest[] = [];
   readonly sessions = new Map<string, FakeSession>();
   /** When set, `sessions/new` returns it as `sessionToken`. */
@@ -157,6 +177,7 @@ export class FakeSfu {
         nextMid: 0,
         pushed: new Map(),
         pulled: new Map(),
+        preferredRids: new Map(),
         closed: []
       });
       return {
@@ -211,6 +232,9 @@ export class FakeSfu {
         if (error !== undefined) return { trackName, sessionId, ...error };
         const mid = String(session.nextMid++);
         session.pulled.set(mid, { sessionId, trackName });
+        const rid = stringField(field(track, "simulcast"), "preferredRid");
+        // New pulls omit simulcast when there is no preference. Updates clear it with "".
+        session.preferredRids.set(mid, rid ?? "");
         receive.push({ mid, kind: this.trackKinds.get(trackName) ?? "video" });
         return { trackName, sessionId, mid };
       });
@@ -233,6 +257,17 @@ export class FakeSfu {
       return { status: 200, body: {} };
     }
     if (request.path.endsWith("/tracks/update")) {
+      for (const track of tracks) {
+        const mid = stringField(track, "mid");
+        const rid = stringField(field(track, "simulcast"), "preferredRid");
+        if (
+          mid !== undefined &&
+          rid !== undefined &&
+          session.pulled.has(mid) &&
+          !session.closed.includes(mid)
+        )
+          session.preferredRids.set(mid, rid);
+      }
       return {
         status: 200,
         body: {
@@ -244,6 +279,7 @@ export class FakeSfu {
     if (request.path.endsWith("/tracks/close")) {
       const mids = tracks.flatMap((track) => stringField(track, "mid") ?? []);
       session.closed.push(...mids);
+      for (const mid of mids) session.preferredRids.delete(mid);
       // A close with `force` has no offer, and thus no answer.
       const forced = field(request.body, "force") === true;
       return {
@@ -279,65 +315,71 @@ export class FakeSfu {
             : undefined
       };
       this.requests.push(request);
-      const response = this.respond(request);
-
-      if (response === "hang") return Effect.never;
-      if (response === "hang-body") {
-        return Effect.succeed(
-          HttpClientResponse.fromWeb(
-            httpRequest,
-            new Response(
-              new ReadableStream({
-                start() {
-                  // The body never sends a chunk and never closes.
+      const transport = this.transport;
+      const apply = () => this.respond(request);
+      const dispatch = transport
+        ? Effect.promise(() => transport(request, apply))
+        : Effect.sync(apply);
+      return Effect.flatMap(dispatch, (response) => {
+        if (response === "hang") return Effect.never;
+        if (response === "hang-body") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              httpRequest,
+              new Response(
+                new ReadableStream({
+                  start() {
+                    // The body never sends a chunk and never closes.
+                  }
+                }),
+                {
+                  status: 200,
+                  headers: { "content-type": "application/json" }
                 }
-              }),
-              {
-                status: 200,
-                headers: { "content-type": "application/json" }
-              }
+              )
             )
-          )
-        );
-      }
-      if (response === "network-error") {
-        return Effect.fail(
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.TransportError({
-              request: httpRequest,
-              description: "FakeSfu: network error"
+          );
+        }
+        if (response === "network-error") {
+          return Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request: httpRequest,
+                description: "FakeSfu: network error"
+              })
             })
-          })
-        );
-      }
-      if (response === "redirect") {
-        // `Response.error()` is the only way to make a status of 0.
-        return Effect.succeed(
-          HttpClientResponse.fromWeb(httpRequest, Response.error())
-        );
-      }
-      if ("holdBody" in response) {
-        return Effect.succeed(
-          HttpClientResponse.fromWeb(
-            httpRequest,
-            new Response(heldJsonBody(response.body, this.bodyLatch), {
-              status: response.status,
-              headers: { "content-type": "application/json" }
-            })
-          )
-        );
-      }
-      return Effect.succeed(
-        HttpClientResponse.fromWeb(
-          httpRequest,
-          "text" in response
-            ? new Response(response.text, { status: response.status })
-            : new Response(JSON.stringify(response.body), {
+          );
+        }
+        if (response === "redirect") {
+          // `Response.error()` is the only way to make a status of 0.
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(httpRequest, Response.error())
+          );
+        }
+        if ("holdBody" in response) {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              httpRequest,
+              new Response(heldJsonBody(response.body, this.bodyLatch), {
                 status: response.status,
                 headers: { "content-type": "application/json" }
               })
-        )
-      );
+            )
+          );
+        }
+        return Effect.as(
+          this.beforeResponse(request),
+          HttpClientResponse.fromWeb(
+            httpRequest,
+            "text" in response
+              ? new Response(response.text, { status: response.status })
+              : new Response(JSON.stringify(response.body), {
+                  status: response.status,
+                  headers: { "content-type": "application/json" }
+                })
+          )
+        );
+      });
     })
   );
 }

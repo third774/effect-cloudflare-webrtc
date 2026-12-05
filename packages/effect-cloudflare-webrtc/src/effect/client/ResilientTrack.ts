@@ -147,7 +147,7 @@ export const resilientTrack = (
       ): Effect.Effect<AttemptResult, SourceError> =>
         Effect.gen(function* () {
           yield* Effect.logDebug(`Requesting the device "${device.label}"`);
-          const stream = yield* media.getUserMedia(request(device)).pipe(
+          const capture = media.getUserMedia(request(device)).pipe(
             Effect.map(Option.some),
             Effect.catchIf(
               (error) =>
@@ -157,6 +157,24 @@ export const resilientTrack = (
               () => Effect.succeed(Option.none<MediaStream>())
             )
           );
+          // A device-specific prompt can outlive the selection. Interrupt its
+          // waiter so MediaDevices disposes of any late stream. An unconstrained
+          // prompt may itself reveal the device list and the user's choice.
+          const changed = lists.pipe(
+            Stream.filter(
+              (list) => list[0]?.deviceId !== usedList[0]?.deviceId
+            ),
+            Stream.runHead,
+            Effect.as("restart" as const)
+          );
+          const stream = yield* device.deviceId === ""
+            ? capture
+            : Effect.raceFirst(capture, changed);
+          if (stream === "restart")
+            return {
+              outcome: "restart",
+              usedMillis: 0
+            } satisfies AttemptResult;
           if (Option.isNone(stream)) {
             yield* Effect.logDebug(
               `The device "${device.label}" is not available`

@@ -121,13 +121,15 @@ export class FakeSender implements RTCRtpSender {
     for (const stat of this.stats) report.set(stat.id, stat);
     return Promise.resolve(report);
   }
-  replaceTrack(withTrack: MediaStreamTrack | null): Promise<void> {
+  beforeReplace?: (track: MediaStreamTrack | null) => Promise<void>;
+  async replaceTrack(withTrack: MediaStreamTrack | null): Promise<void> {
     const failure = this.takeFailure();
     if (failure) return Promise.reject(failure);
     if (this.hangNextReplaceTrack) {
       this.hangNextReplaceTrack = false;
       return new Promise(() => {});
     }
+    if (this.beforeReplace) await this.beforeReplace(withTrack);
     this.track = withTrack;
     this.replacedTracks.push(withTrack);
     return Promise.resolve();
@@ -229,14 +231,18 @@ export class FakePeerConnection
 {
   readonly canTrickleIceCandidates = null;
   connectionState: RTCPeerConnectionState = "new";
-  readonly currentLocalDescription = null;
-  readonly currentRemoteDescription = null;
+  currentLocalDescription: RTCSessionDescription | null = null;
+  currentRemoteDescription: RTCSessionDescription | null = null;
   iceConnectionState: RTCIceConnectionState = "new";
   readonly iceGatheringState: RTCIceGatheringState = "new";
-  localDescription: RTCSessionDescription | null = null;
-  readonly pendingLocalDescription = null;
-  readonly pendingRemoteDescription = null;
-  readonly remoteDescription = null;
+  get localDescription() {
+    return this.pendingLocalDescription ?? this.currentLocalDescription;
+  }
+  pendingLocalDescription: RTCSessionDescription | null = null;
+  pendingRemoteDescription: RTCSessionDescription | null = null;
+  get remoteDescription() {
+    return this.pendingRemoteDescription ?? this.currentRemoteDescription;
+  }
   readonly sctp = null;
   signalingState: RTCSignalingState = "stable";
   onconnectionstatechange: RTCPeerConnection["onconnectionstatechange"] = null;
@@ -347,12 +353,64 @@ export class FakePeerConnection
     }
   }
 
+  // Pause after earlier signaling operations settle, before applying this one.
+  beforeOperation: (operation: FailableOperation) => Promise<void> | undefined =
+    () => undefined;
+  private tail: Promise<void> = Promise.resolve();
+  private invalid() {
+    return new DOMException(
+      "Invalid operation in " + this.signalingState,
+      "InvalidStateError"
+    );
+  }
+  private enqueue<T>(
+    name: FailableOperation,
+    run: () => Promise<T>
+  ): Promise<T> {
+    const result = this.tail.then(async () => {
+      if (this.signalingState === "closed") throw this.invalid();
+      await this.beforeOperation(name);
+      this.ensureOpen();
+      return run();
+    });
+    this.tail = result.then(
+      () => {},
+      () => {}
+    );
+    return result;
+  }
+  private ensureOpen() {
+    if (this.signalingState === "closed") throw this.invalid();
+  }
+  private description(
+    d: RTCLocalSessionDescriptionInit
+  ): RTCSessionDescription {
+    if (!d.type) throw new TypeError("Missing description type");
+    const type = d.type,
+      sdp = d.sdp ?? "";
+    return { type, sdp, toJSON: () => ({ type, sdp }) };
+  }
+  private rollback() {
+    for (const t of this.midsOfPendingOffer) t.mid = null;
+    this.midsOfPendingOffer = [];
+    this.pendingLocalDescription = null;
+    this.pendingRemoteDescription = null;
+    this.setSignalingState("stable");
+  }
+  private commit() {
+    this.currentLocalDescription = this.pendingLocalDescription;
+    this.currentRemoteDescription = this.pendingRemoteDescription;
+    this.pendingLocalDescription = null;
+    this.pendingRemoteDescription = null;
+    this.midsOfPendingOffer = [];
+  }
   // --- RTCPeerConnection --------------------------------------------------
 
   addTransceiver(
     trackOrKind: MediaStreamTrack | string,
     init: RTCRtpTransceiverInit = {}
   ): RTCRtpTransceiver {
+    this.ensureOpen();
     const track = typeof trackOrKind === "string" ? null : trackOrKind;
     const kind =
       (typeof trackOrKind === "string" ? trackOrKind : trackOrKind.kind) ===
@@ -383,13 +441,15 @@ export class FakePeerConnection
     options?: RTCOfferOptions
   ): Promise<void>;
   createOffer(): Promise<RTCSessionDescriptionInit | void> {
-    this.operations.push("createOffer");
-    this.onCreateOffer();
-    return (
-      this.hang("createOffer") ??
-      this.fail("createOffer") ??
-      Promise.resolve({ type: "offer", sdp: "{}" })
-    );
+    return this.enqueue("createOffer", () => {
+      this.operations.push("createOffer");
+      this.onCreateOffer();
+      return (
+        this.hang("createOffer") ??
+        this.fail("createOffer") ??
+        Promise.resolve({ type: "offer", sdp: "{}" })
+      );
+    });
   }
 
   createAnswer(options?: RTCAnswerOptions): Promise<RTCSessionDescriptionInit>;
@@ -398,89 +458,100 @@ export class FakePeerConnection
     failureCallback: RTCPeerConnectionErrorCallback
   ): Promise<void>;
   createAnswer(): Promise<RTCSessionDescriptionInit | void> {
-    this.operations.push("createAnswer");
-    return (
-      this.fail("createAnswer") ??
-      Promise.resolve({ type: "answer", sdp: "{}" })
-    );
+    return this.enqueue("createAnswer", () => {
+      if (this.signalingState !== "have-remote-offer") throw this.invalid();
+      this.operations.push("createAnswer");
+      return (
+        this.fail("createAnswer") ??
+        Promise.resolve({ type: "answer", sdp: "{}" })
+      );
+    });
   }
 
   setLocalDescription(
     description?: RTCLocalSessionDescriptionInit
   ): Promise<void> {
-    this.operations.push(`setLocalDescription:${description?.type}`);
-    const failure = this.fail("setLocalDescription");
-    if (failure) return failure;
-    switch (description?.type) {
-      case "offer":
-        // A real browser rejects an offer with no active media section.
-        if (
-          this.transceivers.length > 0 &&
-          this.transceivers.every((t) => t.stopped)
-        ) {
-          return Promise.reject(
-            new DOMException(
-              "max-bundle configured but session description has no BUNDLE group",
-              "OperationError"
-            )
+    return this.enqueue("setLocalDescription", () => {
+      this.operations.push(`setLocalDescription:${description?.type}`);
+      const failure = this.fail("setLocalDescription");
+      if (failure) return failure;
+      switch (description?.type) {
+        case "offer":
+          if (
+            this.signalingState !== "stable" &&
+            this.signalingState !== "have-local-offer"
+          )
+            throw this.invalid();
+          // A real browser rejects an offer with no active media section.
+          if (
+            this.transceivers.length > 0 &&
+            this.transceivers.every((t) => t.stopped)
+          ) {
+            return Promise.reject(
+              new DOMException(
+                "max-bundle configured but session description has no BUNDLE group",
+                "OperationError"
+              )
+            );
+          }
+          this.pendingLocalDescription = this.description(description);
+          this.midsOfPendingOffer.push(
+            ...this.transceivers.filter((t) => t.mid === null && !t.stopped)
           );
-        }
-        this.midsOfPendingOffer = this.transceivers.filter(
-          (t) => t.mid === null && !t.stopped
-        );
-        for (const transceiver of this.midsOfPendingOffer) {
-          transceiver.mid = String(this.nextMid++);
-        }
-        this.setSignalingState("have-local-offer");
-        break;
-      case "answer":
-        this.setSignalingState("stable");
-        this.negotiationCompleted();
-        break;
-      case "rollback":
-        for (const transceiver of this.midsOfPendingOffer) {
-          transceiver.mid = null;
-        }
-        this.midsOfPendingOffer = [];
-        this.setSignalingState("stable");
-        break;
-      default:
-        return Promise.reject(new Error("FakeWebRtc: no description"));
-    }
-    return Promise.resolve();
+          for (const transceiver of this.midsOfPendingOffer) {
+            transceiver.mid ??= String(this.nextMid++);
+          }
+          this.setSignalingState("have-local-offer");
+          break;
+        case "answer":
+          if (this.signalingState !== "have-remote-offer") throw this.invalid();
+          this.pendingLocalDescription = this.description(description);
+          this.commit();
+          this.setSignalingState("stable");
+          this.negotiationCompleted();
+          break;
+        case "rollback":
+          if (this.signalingState !== "have-local-offer") throw this.invalid();
+          this.rollback();
+          break;
+        default:
+          return Promise.reject(new Error("FakeWebRtc: no description"));
+      }
+      return Promise.resolve();
+    });
   }
 
   setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
-    this.operations.push(`setRemoteDescription:${description.type}`);
-    const failure = this.fail("setRemoteDescription");
-    if (failure) return failure;
-    if (description.type === "answer") {
-      if (this.signalingState !== "have-local-offer") {
-        return Promise.reject(
-          new Error(`FakeWebRtc: answer in state ${this.signalingState}`)
-        );
+    return this.enqueue("setRemoteDescription", () => {
+      this.operations.push(`setRemoteDescription:${description.type}`);
+      const failure = this.fail("setRemoteDescription");
+      if (failure) return failure;
+      if (description.type === "answer") {
+        if (this.signalingState !== "have-local-offer") {
+          throw this.invalid();
+        }
+        this.pendingRemoteDescription = this.description(description);
+        this.commit();
+        if (this.stabilizes) {
+          this.setSignalingState("stable");
+          this.negotiationCompleted();
+        }
+        return Promise.resolve();
       }
-      this.midsOfPendingOffer = [];
-      if (this.stabilizes) {
-        this.setSignalingState("stable");
-        this.negotiationCompleted();
+      if (description.type !== "offer") throw this.invalid();
+      if (this.signalingState === "have-local-offer") this.rollback();
+      this.pendingRemoteDescription = this.description(description);
+      for (const { mid, kind } of parseFakeOffer(description.sdp).receive ??
+        []) {
+        if (this.transceivers.some((t) => t.mid === mid)) continue;
+        const transceiver = new FakeTransceiver("recvonly", kind, null, []);
+        transceiver.mid = mid;
+        this.nextMid = Math.max(this.nextMid, Number(mid) + 1);
+        this.transceivers.push(transceiver);
       }
+      this.setSignalingState("have-remote-offer");
       return Promise.resolve();
-    }
-    if (this.signalingState !== "stable") {
-      return Promise.reject(
-        new Error(`FakeWebRtc: offer in state ${this.signalingState}`)
-      );
-    }
-    for (const { mid, kind } of parseFakeOffer(description.sdp).receive ?? []) {
-      if (this.transceivers.some((t) => t.mid === mid)) continue;
-      const transceiver = new FakeTransceiver("recvonly", kind, null, []);
-      transceiver.mid = mid;
-      this.nextMid = Math.max(this.nextMid, Number(mid) + 1);
-      this.transceivers.push(transceiver);
-    }
-    this.setSignalingState("have-remote-offer");
-    return Promise.resolve();
+    });
   }
 
   close(): void {

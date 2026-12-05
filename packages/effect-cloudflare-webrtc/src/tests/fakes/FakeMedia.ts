@@ -202,6 +202,31 @@ export class FakeMediaBackend {
     return track;
   }
 
+  // Once started, browser acquisition continues even if the waiter leaves.
+  captureDelay?: (
+    operation: "getUserMedia" | "getDisplayMedia"
+  ) => Promise<void>;
+  private capture(
+    operation: "getUserMedia" | "getDisplayMedia",
+    create: () => MediaStream
+  ) {
+    const delay = this.captureDelay;
+    return delay
+      ? Effect.tryPromise({
+          try: async () => {
+            await delay(operation);
+            return create();
+          },
+          catch: (error) =>
+            mediaError(
+              operation,
+              error instanceof Error ? error.name : "UnknownError"
+            )
+        })
+      : Effect.sync(create);
+  }
+
+  beforeCapture?: (device: MediaDeviceInfo) => Promise<void>;
   private getUserMedia(
     constraints: MediaStreamConstraints
   ): Effect.Effect<MediaStream, MediaAccessError> {
@@ -221,11 +246,24 @@ export class FakeMediaBackend {
       if (device === undefined) {
         return yield* mediaError("getUserMedia", "NotFoundError");
       }
+      const capture = this.beforeCapture;
+      if (capture)
+        yield* Effect.tryPromise({
+          try: () => capture(device),
+          catch: (error) =>
+            mediaError(
+              "getUserMedia",
+              error instanceof Error ? error.name : "UnknownError"
+            )
+        });
       const failure = this.failures.get(device.deviceId);
       if (failure !== undefined) {
         return yield* mediaError("getUserMedia", failure);
       }
-      return new FakeMediaStream([this.makeTrack(kind, device)]);
+      return yield* this.capture(
+        "getUserMedia",
+        () => new FakeMediaStream([this.makeTrack(kind, device)])
+      );
     });
   }
 
@@ -238,9 +276,12 @@ export class FakeMediaBackend {
       if (this.display.errorName !== undefined) {
         return yield* mediaError("getDisplayMedia", this.display.errorName);
       }
-      const tracks = [this.makeTrack("video", undefined)];
-      if (this.display.audio) tracks.push(this.makeTrack("audio", undefined));
-      return new FakeMediaStream(tracks);
+      const { audio } = this.display;
+      return yield* this.capture("getDisplayMedia", () => {
+        const tracks = [this.makeTrack("video", undefined)];
+        if (audio) tracks.push(this.makeTrack("audio", undefined));
+        return new FakeMediaStream(tracks);
+      });
     });
   }
 
