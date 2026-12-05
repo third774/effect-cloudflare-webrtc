@@ -8,23 +8,27 @@ It handles WebRTC negotiation, reconnects, device selection with fallbacks, and 
 one-to-one call, or a broadcast. The library works with individual tracks,
 so you can pull someone's microphone without pulling their camera.
 
-For example, here's how Bob watches Alice's camera.
+Suppose Alice shares her camera with Bob. To push or pull a track, each
+browser sends setup requests through your server.
+
+**Either browser → your server → Cloudflare Realtime API**
+
+On your server, [`routeRealtimeRequest`](#server) adds the SFU app token
+and forwards each request. The token stays on the server.
+
+The video and the information Bob needs to find it take separate paths.
 
 ```mermaid
 flowchart LR
-    A["Alice's browser"] -->|Push video| S["Cloudflare Realtime SFU"]
-    S -->|Video Bob pulls| B["Bob's browser"]
+    A["Alice's browser"] -->|Video| S["Cloudflare Realtime SFU"]
+    S -->|Video| B["Bob's browser"]
     A -.->|Track metadata| D["Your app"]
     D -.->|Track metadata| B
 ```
 
-- **Media** flows through the SFU. Alice pushes her camera track once,
-  even if many people watch.
-- **Track discovery** belongs to your app. Pass the track metadata to Bob
-  over a channel you choose, such as a WebSocket. Bob's client uses that
-  metadata to pull the video.
-- **SFU API requests** go through a server route the package provides.
-  Mount it in your app to keep the SFU token on the server.
+Alice sends her video to the SFU once, even if many people watch. Your app
+passes the track metadata to Bob, for example over a WebSocket. Bob uses
+that metadata to pull the video from the SFU.
 
 ## Install
 
