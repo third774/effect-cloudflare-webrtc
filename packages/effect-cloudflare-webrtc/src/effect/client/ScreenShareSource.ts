@@ -6,34 +6,34 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import {
   initialTrackModel,
   isBroadcastingNow,
-  makeBroadcastTrack
-} from "./BroadcastTrack";
+  makeTrackSource
+} from "./TrackSource";
 import { blackVideoTrack, inaudibleAudioTrack } from "./FallbackTracks";
 import { MediaDevices } from "./MediaDevices";
 import { identical } from "./internal/identical";
 
 import type * as Scope from "effect/Scope";
-import type { BroadcastTrack, SourceModel } from "./BroadcastTrack";
+import type { TrackSource, SourceModel } from "./TrackSource";
 import type { MediaAccessError } from "./Errors";
 import type { Subscribable } from "./Subscribable";
 
-export interface ScreenshareTrackOptions {
+export interface ScreenShareTrackOptions {
   readonly constraints?: MediaTrackConstraints;
   /** The broadcast is started at the start. Default: false. */
   readonly broadcasting?: boolean;
 }
 
-export interface ScreenshareOptions {
+export interface ScreenShareSourceOptions {
   /** The source is enabled at the start. Default: false. */
-  readonly activateSource?: boolean;
+  readonly enabled?: boolean;
   /**
    * Keeps the screen share acquired while the broadcast is stopped.
    * Default: false.
    */
-  readonly retainIdleTracks?: boolean;
+  readonly keepSourceAlive?: boolean;
   /** `false` asks for no audio. Default: true. */
-  readonly audio?: boolean | ScreenshareTrackOptions;
-  readonly video?: boolean | ScreenshareTrackOptions;
+  readonly audio?: boolean | ScreenShareTrackOptions;
+  readonly video?: boolean | ScreenShareTrackOptions;
   /**
    * The tracks that are sent while there is no content. Default: an
    * inaudible audio track and a black video track.
@@ -45,25 +45,25 @@ export interface ScreenshareOptions {
 }
 
 /** One track of a screen share. The source flag is on the screen share. */
-export type ScreenshareTrack = Omit<
-  BroadcastTrack<MediaAccessError>,
-  "isSourceEnabled" | "enableSource" | "disableSource" | "toggleIsSourceEnabled"
+export type ScreenShareTrack = Omit<
+  TrackSource<MediaAccessError>,
+  "isEnabled" | "enable" | "disable" | "toggleEnabled"
 >;
 
-export interface Screenshare {
-  readonly audio: ScreenshareTrack;
-  readonly video: ScreenshareTrack;
+export interface ScreenShareSource {
+  readonly audio: ScreenShareTrack;
+  readonly video: ScreenShareTrack;
   /**
    * When false, the screen is not requested. It becomes false when the
    * screen share ends and when the user cancels the browser prompt.
    */
-  readonly isSourceEnabled: Subscribable<boolean>;
+  readonly isEnabled: Subscribable<boolean>;
   /** True when the audio or the video broadcasts. */
   readonly isBroadcasting: Subscribable<boolean>;
-  readonly enableSource: Effect.Effect<void>;
+  readonly enable: Effect.Effect<void>;
   /** Also stops the broadcast of the two tracks. */
-  readonly disableSource: Effect.Effect<void>;
-  readonly toggleIsSourceEnabled: Effect.Effect<void>;
+  readonly disable: Effect.Effect<void>;
+  readonly toggleEnabled: Effect.Effect<void>;
   /** Starts the broadcast of the two tracks. Also enables the source. */
   readonly startBroadcasting: Effect.Effect<void>;
   readonly stopBroadcasting: Effect.Effect<void>;
@@ -72,17 +72,17 @@ export interface Screenshare {
 }
 
 const trackOptions = (
-  option: boolean | ScreenshareTrackOptions | undefined
-): ScreenshareTrackOptions => (typeof option === "object" ? option : {});
+  option: boolean | ScreenShareTrackOptions | undefined
+): ScreenShareTrackOptions => (typeof option === "object" ? option : {});
 
 const constraintsOf = (
-  option: boolean | ScreenshareTrackOptions | undefined
+  option: boolean | ScreenShareTrackOptions | undefined
 ): MediaTrackConstraints | undefined =>
   option === false ? undefined : (trackOptions(option).constraints ?? {});
 
 const screenTrack = (
-  track: BroadcastTrack<MediaAccessError>
-): ScreenshareTrack => ({
+  track: TrackSource<MediaAccessError>
+): ScreenShareTrack => ({
   broadcastTrack: track.broadcastTrack,
   localMonitorTrack: track.localMonitorTrack,
   isBroadcasting: track.isBroadcasting,
@@ -98,9 +98,9 @@ const screenTrack = (
  * request. The browser prompt shows when the source is enabled and a track
  * needs its content.
  */
-export const make = (
-  options: ScreenshareOptions = {}
-): Effect.Effect<Screenshare, never, Scope.Scope | MediaDevices> =>
+const make = (
+  options: ScreenShareSourceOptions = {}
+): Effect.Effect<ScreenShareSource, never, Scope.Scope | MediaDevices> =>
   Effect.gen(function* () {
     const media = yield* MediaDevices;
     const fallbackAudio = options.fallbackTracks?.audio ?? inaudibleAudioTrack;
@@ -144,13 +144,13 @@ export const make = (
     );
 
     const state = yield* SubscriptionRef.make<SourceModel>({
-      enabled: options.activateSource ?? false,
+      enabled: options.enabled ?? false,
       tracks: [
         initialTrackModel(trackOptions(options.audio)),
         initialTrackModel(trackOptions(options.video))
       ]
     });
-    const audio = yield* makeBroadcastTrack(
+    const audio = yield* makeTrackSource(
       {
         // A screen share with no audio sends the inaudible track until the
         // capture ends.
@@ -165,12 +165,12 @@ export const make = (
           })
         ),
         fallbackTrack: fallbackAudio,
-        retainIdleTrack: options.retainIdleTracks
+        keepSourceAlive: options.keepSourceAlive
       },
       state,
       0
     );
-    const video = yield* makeBroadcastTrack(
+    const video = yield* makeTrackSource(
       {
         contentTrack: capture.pipe(
           Stream.flatMap((stream) =>
@@ -178,7 +178,7 @@ export const make = (
           )
         ),
         fallbackTrack: fallbackVideo,
-        retainIdleTrack: options.retainIdleTracks
+        keepSourceAlive: options.keepSourceAlive
       },
       state,
       1
@@ -202,13 +202,13 @@ export const make = (
     return {
       audio: screenTrack(audio),
       video: screenTrack(video),
-      isSourceEnabled: audio.isSourceEnabled,
+      isEnabled: audio.isEnabled,
       isBroadcasting: derived((source) =>
         source.tracks.some((track) => isBroadcastingNow(source.enabled, track))
       ),
-      enableSource: audio.enableSource,
-      disableSource: audio.disableSource,
-      toggleIsSourceEnabled: audio.toggleIsSourceEnabled,
+      enable: audio.enable,
+      disable: audio.disable,
+      toggleEnabled: audio.toggleEnabled,
       startBroadcasting: SubscriptionRef.update(state, (source) =>
         setBroadcasting(source, true)
       ),
@@ -223,3 +223,5 @@ export const make = (
       )
     };
   });
+
+export const ScreenShareSource = { make };

@@ -5,7 +5,7 @@ import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import fc from "fast-check";
 import { expect, it } from "vitest";
-import { Realtime } from "../../effect/client/Realtime";
+import { RealtimeClient } from "../../effect/client/RealtimeClient";
 import { ControlledOperations } from "../fakes/ControlledOperations";
 import {
   advance,
@@ -32,7 +32,7 @@ function fixture() {
       return Effect.promise(() => ops.hold(request.path));
     };
   };
-  const run = <E>(body: Effect.Effect<void, E, Realtime | Scope.Scope>) =>
+  const run = <E>(body: Effect.Effect<void, E, RealtimeClient | Scope.Scope>) =>
     body.pipe(
       Effect.ensuring(Effect.sync(() => ops.releaseAll())),
       Effect.provide(env.layer),
@@ -42,8 +42,8 @@ function fixture() {
     );
   const drained = Effect.gen(function* () {
     yield* advance(idle + 50);
-    const rt = yield* Realtime;
-    expect((yield* rt.session.get)._tag).toBe("Idle");
+    const rt = yield* RealtimeClient;
+    expect((yield* rt.sessionState.get)._tag).toBe("Idle");
     expect(ops.pending).toEqual([]);
     for (const peer of env.peerConnections.created) {
       expect(peer.connectionState).toBe("closed");
@@ -65,7 +65,7 @@ it("reacquires around idle expiry while the previous close reply is outstanding"
         const f = fixture();
         await f.run(
           Effect.gen(function* () {
-            const rt = yield* Realtime;
+            const rt = yield* RealtimeClient;
             let scope = yield* Scope.make();
             let pull = yield* rt.pull(camera).pipe(Scope.provide(scope));
             yield* waitForTag(pull.state.get, "Live");
@@ -141,7 +141,7 @@ it("keeps the latest shared simulcast preference across delayed updates, closure
         const f = fixture();
         await f.run(
           Effect.gen(function* () {
-            const rt = yield* Realtime;
+            const rt = yield* RealtimeClient;
             const a = yield* Scope.make(),
               b = yield* Scope.make();
             if (duringPull) f.holdNext("/tracks/new");
@@ -171,7 +171,10 @@ it("keeps the latest shared simulcast preference across delayed updates, closure
               );
               yield* advance(60);
               // The replacement must request the latest RID before the old reply arrives.
-              const replacement = yield* waitForTag(rt.session.get, "Open");
+              const replacement = yield* waitForTag(
+                rt.sessionState.get,
+                "Open"
+              );
               yield* waitForTag(survivor.state.get, "Live");
               if (!closeWriter) yield* waitForTag(writer.state.get, "Live");
               expect([
@@ -185,7 +188,7 @@ it("keeps the latest shared simulcast preference across delayed updates, closure
             yield* Fiber.join(one);
             yield* Fiber.join(two);
             const live = yield* waitForTag(survivor.state.get, "Live");
-            const state = yield* waitForTag(rt.session.get, "Open");
+            const state = yield* waitForTag(rt.sessionState.get, "Open");
             const session = f.sfu.sessions.get(state.sessionId);
             expect(f.peerConnections.created).toHaveLength(reconnect ? 2 : 1);
             expect(f.peerConnections.latest().getTransceivers()).toContain(
@@ -209,7 +212,7 @@ it("keeps the latest shared simulcast preference across delayed updates, closure
               .pull(camera, { preferredRid: initial })
               .pipe(Scope.provide(fresh));
             const next = yield* waitForTag(again.state.get, "Live");
-            const opened = yield* waitForTag(rt.session.get, "Open");
+            const opened = yield* waitForTag(rt.sessionState.get, "Open");
             expect(opened.sessionId).toBe(state.sessionId);
             expect(
               f.sfu.sessions

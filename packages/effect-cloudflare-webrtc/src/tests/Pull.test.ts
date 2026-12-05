@@ -6,7 +6,7 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import { Realtime } from "../effect/client/Realtime";
+import { RealtimeClient } from "../effect/client/RealtimeClient";
 import {
   advance,
   eventually,
@@ -15,7 +15,7 @@ import {
   waitForTag
 } from "./helpers";
 
-import type { PulledTrack, PullState } from "../effect/client/Realtime";
+import type { PulledTrack, PullState } from "../effect/client/RealtimeClient";
 import type { TrackMetadata } from "../effect/client/TrackMetadata";
 
 const remote = (trackName: string, sessionId = "publisher"): TrackMetadata => ({
@@ -55,7 +55,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         yield* waitFor(yield* realtime.pull(remote("anchor")), "Live");
         const first = env.peerConnections.latest();
         const gate = Promise.withResolvers<void>();
@@ -87,7 +87,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"));
         const live = yield* waitFor(pulled, "Live");
         const peerConnection = env.peerConnections.latest();
@@ -115,7 +115,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const source = yield* makeMetadataSource;
         const pulled = yield* realtime.pull(source.stream);
         yield* advance(30);
@@ -132,7 +132,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const source = yield* makeMetadataSource;
         const pulled = yield* realtime.pull(source.stream);
         const seen = yield* collectTracks(pulled);
@@ -151,7 +151,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const source = yield* makeMetadataSource;
         const pulled = yield* realtime.pull(source.stream);
         const seen = yield* collectTracks(pulled);
@@ -174,7 +174,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"));
         const seen = yield* collectTracks(pulled);
         const first = yield* waitFor(pulled, "Live");
@@ -198,7 +198,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const scopeA = yield* Scope.make();
         const scopeB = yield* Scope.make();
         const a = yield* realtime
@@ -241,7 +241,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"));
         const live = yield* waitFor(pulled, "Live");
         const first = yield* collectTracks(pulled);
@@ -257,7 +257,7 @@ describe("Pull", () => {
   it.effect("PULL-08 the first preferred rid is in the pull request", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pulled = yield* realtime.pull(remote("camera"), {
         preferredRid: "h"
       });
@@ -280,7 +280,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"));
         const seen = yield* collectTracks(pulled);
         yield* waitFor(pulled, "Live");
@@ -322,7 +322,7 @@ describe("Pull", () => {
   it.effect("PULL-09 BUG-20 a failed update is returned as an error", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pulled = yield* realtime.pull(remote("camera"));
       yield* waitFor(pulled, "Live");
       env.sfu.respondOnce("/tracks/update", {
@@ -351,7 +351,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"), {
           preferredRid: "h"
         });
@@ -386,7 +386,7 @@ describe("Pull", () => {
         },
         holdBody: true
       });
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pulled = yield* realtime.pull(remote("camera"), {
         preferredRid: "h"
       });
@@ -438,7 +438,7 @@ describe("Pull", () => {
           },
           holdBody: true
         });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
         const pulled = yield* realtime
           .pull(remote("camera"), { preferredRid: "h" })
@@ -464,7 +464,7 @@ describe("Pull", () => {
   it.effect("BUG-43 the shared RID is used after a reconnect", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const a = yield* realtime.pull(remote("camera"), {
         preferredRid: "h"
       });
@@ -486,7 +486,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const scopeA = yield* Scope.make();
         const a = yield* realtime
           .pull(remote("camera"), { preferredRid: "h" })
@@ -518,7 +518,7 @@ describe("Pull", () => {
   it.effect("PULL-11 closing the scope closes the track", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const scope = yield* Scope.make();
       const pulled = yield* realtime
         .pull(remote("camera"))
@@ -543,7 +543,7 @@ describe("Pull", () => {
           status: 503,
           body: { errorCode: "temporarily_unavailable_error" }
         });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"));
         const retrying = yield* waitFor(pulled, "Retrying");
         expect(retrying).toMatchObject({
@@ -564,7 +564,7 @@ describe("Pull", () => {
       env.sfu.trackErrors.set("camera", {
         errorCode: "not_found_track_error"
       });
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pulled = yield* realtime.pull(remote("camera"));
       const retrying = yield* waitFor(pulled, "Retrying");
       expect(retrying.error).toMatchObject({
@@ -585,7 +585,7 @@ describe("Pull", () => {
           status: 200,
           body: { errorCode: "invalid_params" }
         });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"));
         const failed = yield* waitFor(pulled, "Failed");
         expect(failed.error).toMatchObject({ errorCode: "invalid_params" });
@@ -601,7 +601,7 @@ describe("Pull", () => {
       env.sfu.trackErrors.set("missing", {
         errorCode: "not_found_track_error"
       });
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const good = yield* realtime.pull(remote("camera"));
       const bad = yield* realtime.pull(remote("missing"));
       yield* waitFor(good, "Live");
@@ -616,7 +616,7 @@ describe("Pull", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
       env.sfu.respondOnce("/tracks/new", "network-error");
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pulled = yield* realtime.pull(remote("camera"));
       yield* waitFor(pulled, "Live", 500);
       expect(
@@ -634,7 +634,7 @@ describe("Pull", () => {
           status: 406,
           body: { errorCode: "invalid_session_description" }
         });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"));
         yield* waitFor(pulled, "Live", 500);
         expect(env.peerConnections.created).toHaveLength(2);
@@ -655,7 +655,7 @@ describe("Pull", () => {
             tracks: [{ sessionId: "publisher", trackName: "camera", mid: "9" }]
           }
         });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"));
         yield* waitFor(pulled, "Live", 500);
         expect(env.peerConnections.created).toHaveLength(2);
@@ -668,7 +668,7 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const source = yield* makeMetadataSource;
         const pulled = yield* realtime.pull(source.stream);
         yield* source.emit(remote("camera"));
@@ -689,7 +689,7 @@ describe("Pull", () => {
         status: 503,
         body: { errorCode: "internal_error" }
       });
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pulled = yield* realtime.pull(remote("camera"));
       const failed = yield* waitFor(pulled, "Failed");
       expect(failed.error).toMatchObject({
@@ -707,7 +707,7 @@ describe("Pull", () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
         env.sfu.trackErrors.set("camera", { errorCode: "invalid_params" });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"));
         yield* waitFor(pulled, "Failed");
         expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(1);
@@ -729,7 +729,7 @@ describe("Pull", () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
         env.sfu.respondOnce("/tracks/new", "hang");
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
         const pulled = yield* realtime
           .pull(remote("camera"))
@@ -764,7 +764,7 @@ describe("Pull", () => {
           },
           holdBody: true
         });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
         const pulled = yield* realtime
           .pull(remote("camera"))
@@ -795,7 +795,7 @@ describe("Pull", () => {
         status: 503,
         body: { errorCode: "internal_error" }
       });
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const source = yield* makeMetadataSource;
       const pulled = yield* realtime.pull(source.stream);
       yield* source.emit(remote("camera"));

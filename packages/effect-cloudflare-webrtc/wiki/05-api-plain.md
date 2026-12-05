@@ -59,16 +59,16 @@ The alternatives that were rejected are in Q-03.
 ## 3. Client
 
 ```ts
-import { createRealtime } from "effect-cloudflare-webrtc/client";
+import { createRealtimeClient } from "effect-cloudflare-webrtc/client";
 
-const realtime = createRealtime({
+const realtime = createRealtimeClient({
   prefix: "/realtime",
   logLevel: "warn"
 });
 ```
 
 ```ts
-interface RealtimeOptions {
+interface RealtimeClientOptions {
   prefix?: string;
   apiExtraParams?: string | URLSearchParams;
   headers?: HeadersInit | (() => HeadersInit);
@@ -92,8 +92,8 @@ interface RealtimeOptions {
   onAuthRedirect?: () => void;
 }
 
-interface Realtime {
-  readonly session: Readable<SessionState>;
+interface RealtimeClient {
+  readonly sessionState: Readable<SessionState>;
 
   push(
     source: MediaStreamTrack | Readable<MediaStreamTrack | undefined>,
@@ -169,19 +169,19 @@ const pulled = realtime.pull(remoteMic);
 
 ## 4. Media sources
 
-The functions keep their names: `getMic`, `getCamera`, `getScreenshare`,
-`createAudioSink`. They do not need a `Realtime` instance. They use one
+The media factories are `createMicrophoneSource`, `createCameraSource`, `createScreenShareSource`,
+`createAudioSink`. They do not need a `RealtimeClient` instance. They use one
 shared internal runtime that is made at the first call.
 
 ```ts
-interface BroadcastTrack {
+interface TrackSource {
   readonly broadcastTrack: Readable<MediaStreamTrack | undefined>;
   readonly localMonitorTrack: Readable<MediaStreamTrack | undefined>;
-  readonly isSourceEnabled: Readable<boolean>;
+  readonly isEnabled: Readable<boolean>;
   readonly isBroadcasting: Readable<boolean>;
-  enableSource(): void;
-  disableSource(): void;
-  toggleIsSourceEnabled(): void;
+  enable(): void;
+  disable(): void;
+  toggleEnabled(): void;
   startBroadcasting(): void;
   stopBroadcasting(): void;
   toggleBroadcasting(): void;
@@ -199,9 +199,9 @@ type TrackTransform = (
   context: { signal: AbortSignal }
 ) => MediaStreamTrack | Promise<MediaStreamTrack>;
 
-interface MediaDevice extends BroadcastTrack {
+interface DeviceSource extends TrackSource {
   readonly permissionState: Readable<PermissionState | "unknown">;
-  readonly devices: Readable<MediaDeviceInfo[]>;
+  readonly availableDevices: Readable<MediaDeviceInfo[]>;
   readonly activeDevice: Readable<MediaDeviceInfo | undefined>;
   setPreferredDevice(device: MediaDeviceInfo): void;
   onDeviceFailure(listener: (device: MediaDeviceInfo) => void): () => void;
@@ -219,23 +219,23 @@ Today, the hardware is acquired only while `broadcastTrack$` or
   subscriber**. A `push` handle that uses one is a subscriber.
 - When a track `Readable` has no subscriber, `get()` returns `undefined` and
   the hardware is released (the camera light goes off).
-- State values (`isBroadcasting`, `devices`, `permissionState`) always have a
-  value. `devices` and `permissionState` read from the browser only while
+- State values (`isBroadcasting`, `availableDevices`, `permissionState`) always have a
+  value. `availableDevices` and `permissionState` read from the browser only while
   they have a subscriber.
 
 ## 5. Example
 
 ```ts
 import {
-  createRealtime,
-  getMic,
-  getCamera,
+  createRealtimeClient,
+  createMicrophoneSource,
+  createCameraSource,
   createAudioSink
 } from "effect-cloudflare-webrtc/client";
 
-const realtime = createRealtime();
-const mic = getMic();
-const camera = getCamera();
+const realtime = createRealtimeClient();
+const mic = createMicrophoneSource();
+const camera = createCameraSource();
 
 micButton.onclick = () => mic.toggleBroadcasting();
 mic.isBroadcasting.subscribe((on) => {
@@ -280,14 +280,14 @@ function useReadable<T>(readable: Readable<T>): T;
 
 /** Pushes while the component is mounted. */
 function usePushedTrack(
-  realtime: Realtime,
+  realtime: RealtimeClient,
   source: MediaStreamTrack | Readable<MediaStreamTrack | undefined> | undefined,
   options?: { sendEncodings?: RTCRtpEncodingParameters[] }
 ): { metadata: TrackMetadata | undefined; state: PushState };
 
 /** Pulls while the component is mounted. A new `metadata` value pulls again. */
 function usePulledTrack(
-  realtime: Realtime,
+  realtime: RealtimeClient,
   metadata: TrackMetadata | undefined,
   options?: { preferredRid?: string }
 ): { track: MediaStreamTrack | undefined; state: PullState };
@@ -332,22 +332,22 @@ Changes that the caller can see:
 
 ## 8. Migration from the RxJS API
 
-| RxJS API                                                               | Plain API                                                        |
-| ---------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `new PartyTracks(config)`                                              | `createRealtime(config)`                                         |
-| `partyTracks.push(track$)` + `subscribe`                               | `realtime.push(source).metadata.subscribe(...)`                  |
-| `subscription.unsubscribe()`                                           | `handle.close()`                                                 |
-| `partyTracks.pull(metadata$, {simulcast})`                             | `realtime.pull(metadata, {preferredRid}).track`                  |
-| `preferredRid$`, `sendEncodings$`                                      | `handle.setPreferredRid()`, `handle.setSendEncodings()`          |
-| `session$`, `peerConnection$`, `peerConnectionState$`, `sessionError$` | `realtime.session`                                               |
-| `transceiver$`                                                         | `realtime.onTransceiver(...)`                                    |
-| `history`                                                              | `getApiHistory()`, `onApiEvent(...)`                             |
-| `mic.isBroadcasting$`                                                  | `mic.isBroadcasting`                                             |
-| `mic.error$`                                                           | `mic.onError(...)`                                               |
-| `addTransform` / `removeTransform`                                     | `const remove = addTransform(...)`                               |
-| `setLogLevel(level)`                                                   | `setLogLevel(level)` stays. Also `createRealtime({ logLevel })`. |
-| `useObservableAsValue(x$)`                                             | `useReadable(x)`                                                 |
-| `of(value)`, `useValueAsObservable(value)`                             | Give the value directly.                                         |
+| RxJS API                                                               | Plain API                                                              |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `new PartyTracks(config)`                                              | `createRealtimeClient(config)`                                         |
+| `partyTracks.push(track$)` + `subscribe`                               | `realtime.push(source).metadata.subscribe(...)`                        |
+| `subscription.unsubscribe()`                                           | `handle.close()`                                                       |
+| `partyTracks.pull(metadata$, {simulcast})`                             | `realtime.pull(metadata, {preferredRid}).track`                        |
+| `preferredRid$`, `sendEncodings$`                                      | `handle.setPreferredRid()`, `handle.setSendEncodings()`                |
+| `session$`, `peerConnection$`, `peerConnectionState$`, `sessionError$` | `realtime.sessionState`                                                |
+| `transceiver$`                                                         | `realtime.onTransceiver(...)`                                          |
+| `history`                                                              | `getApiHistory()`, `onApiEvent(...)`                                   |
+| `mic.isBroadcasting$`                                                  | `mic.isBroadcasting`                                                   |
+| `mic.error$`                                                           | `mic.onError(...)`                                                     |
+| `addTransform` / `removeTransform`                                     | `const remove = addTransform(...)`                                     |
+| `setLogLevel(level)`                                                   | `setLogLevel(level)` stays. Also `createRealtimeClient({ logLevel })`. |
+| `useObservableAsValue(x$)`                                             | `useReadable(x)`                                                       |
+| `of(value)`, `useValueAsObservable(value)`                             | Give the value directly.                                               |
 
 Each `Readable` has `Symbol.observable`, so that `rxjs.from(readable)` works
 for applications that keep RxJS (Q-19).

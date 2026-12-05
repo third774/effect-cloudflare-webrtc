@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 import { compareSamples } from "../effect/client/ConnectionStats";
-import { Realtime } from "../effect/client/Realtime";
+import { RealtimeClient } from "../effect/client/RealtimeClient";
 import { FakeMediaStreamTrack, FakeTransceiver } from "./fakes/FakeWebRtc";
 import {
   advance,
@@ -80,7 +80,7 @@ describe("Connection statistics", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pushed = yield* realtime.push(
           Stream.make(new FakeMediaStreamTrack("audio")),
           { trackName: "mic" }
@@ -157,7 +157,7 @@ describe("Connection statistics", () => {
   it.effect("stats follows the session to the next one", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pushed = yield* realtime.push(
         Stream.make(new FakeMediaStreamTrack("audio")),
         { trackName: "mic" }
@@ -180,7 +180,7 @@ describe("Connection statistics", () => {
   it.effect("stats gives nothing while no session is open", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const seen: ConnectionStats[] = [];
       yield* realtime.stats({ interval: "10 millis" }).pipe(
         Stream.runForEach((stats) => Effect.sync(() => seen.push(stats))),

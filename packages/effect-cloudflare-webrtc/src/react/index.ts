@@ -8,7 +8,11 @@ import {
 
 import { isReadable, Store } from "../client/Readable";
 
-import type { Realtime, PulledTrack, PushedTrack } from "../client/Realtime";
+import type {
+  RealtimeClient,
+  PulledTrack,
+  PushedTrack
+} from "../client/RealtimeClient";
 import type { Readable } from "../client/Readable";
 import type { PullState, PushState, TrackMetadata } from "../client/types";
 
@@ -42,7 +46,7 @@ const noTrack = new Store<MediaStreamTrack | undefined>(undefined);
  * applied to the sender.
  */
 export function usePushedTrack(
-  realtime: Realtime,
+  realtime: RealtimeClient,
   source: MediaStreamTrack | Readable<MediaStreamTrack | undefined> | undefined,
   options: { sendEncodings?: RTCRtpEncodingParameters[] } = {}
 ): { metadata: TrackMetadata | undefined; state: PushState } {
@@ -98,7 +102,7 @@ export function usePushedTrack(
  * track.
  */
 export function usePulledTrack(
-  realtime: Realtime,
+  realtime: RealtimeClient,
   metadata: TrackMetadata | undefined,
   options: { preferredRid?: string } = {}
 ): { track: MediaStreamTrack | undefined; state: PullState } {

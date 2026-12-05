@@ -54,18 +54,18 @@ const playing = (element: FakeAudioElement): string[] =>
     : [];
 
 describe("plain media sources", () => {
-  it("DEV-03 getMic does not read from the browser until a value has a subscriber", async () => {
-    const { media, getMic } = setup();
-    const mic = getMic();
+  it("DEV-03 createMicrophoneSource does not read from the browser until a value has a subscriber", async () => {
+    const { media, createMicrophoneSource } = setup();
+    const mic = createMicrophoneSource();
     await sleep(10);
     expect(media.enumerateCalls).toBe(0);
-    expect(mic.devices.get()).toEqual([]);
+    expect(mic.availableDevices.get()).toEqual([]);
     expect(mic.permissionState.get()).toBe("unknown");
-    expect(mic.isSourceEnabled.get()).toBe(true);
+    expect(mic.isEnabled.get()).toBe(true);
     expect(mic.isBroadcasting.get()).toBe(false);
     expect(mic.broadcastTrack.get()).toBeUndefined();
 
-    const devices = collect(mic.devices);
+    const devices = collect(mic.availableDevices);
     await until(() => devices.seen.at(-1)?.length === 2);
     // After the first subscriber, each value follows the browser.
     await until(() => mic.permissionState.get() === "prompt");
@@ -73,8 +73,8 @@ describe("plain media sources", () => {
   });
 
   it("the track is active only while it has a subscriber, and the hardware is released after", async () => {
-    const { media, getMic } = setup();
-    const mic = getMic({ broadcasting: true });
+    const { media, createMicrophoneSource } = setup();
+    const mic = createMicrophoneSource({ broadcasting: true });
     const first = collect(mic.broadcastTrack);
     await until(() => first.seen.at(-1)?.label === "Built-in");
     expect(labels(first.seen)).toEqual([
@@ -96,41 +96,41 @@ describe("plain media sources", () => {
   });
 
   it("a command runs synchronously after the source is made", async () => {
-    const { getCamera } = setup();
-    const camera = getCamera();
+    const { createCameraSource } = setup();
+    const camera = createCameraSource();
     const tracks = collect(camera.broadcastTrack);
     const broadcasting = collect(camera.isBroadcasting);
-    const enabled = collect(camera.isSourceEnabled);
+    const enabled = collect(camera.isEnabled);
     await until(() => tracks.seen.at(-1)?.label === "fallback video");
 
     camera.startBroadcasting();
     await until(() => tracks.seen.at(-1)?.label === "Camera");
     await until(() => broadcasting.seen.at(-1) === true);
-    camera.toggleIsSourceEnabled();
+    camera.toggleEnabled();
     await until(() => tracks.seen.at(-1)?.label === "fallback video");
     await until(() => enabled.seen.at(-1) === false);
     expect(broadcasting.seen).toEqual([false, true, false]);
-    camera.enableSource();
+    camera.enable();
     camera.toggleBroadcasting();
     await until(() => tracks.seen.at(-1)?.label === "Camera");
     camera.stopBroadcasting();
-    camera.disableSource();
+    camera.disable();
     await until(() => enabled.seen.at(-1) === false);
   });
 
   it("a command before the first subscriber is applied", async () => {
-    const { getCamera } = setup();
-    const camera = getCamera();
+    const { createCameraSource } = setup();
+    const camera = createCameraSource();
     camera.startBroadcasting();
     const tracks = collect(camera.broadcastTrack);
     await until(() => tracks.seen.at(-1)?.label === "Camera");
   });
 
   it("onError gives the source error, and onDeviceFailure gives the device", async () => {
-    const { media, builtIn, headset, getMic } = setup();
+    const { media, builtIn, headset, createMicrophoneSource } = setup();
     media.unhealthy(builtIn);
     media.fail(headset, "NotAllowedError");
-    const mic = getMic({ broadcasting: true });
+    const mic = createMicrophoneSource({ broadcasting: true });
     const errors: SourceError[] = [];
     const failures: string[] = [];
     mic.onError((error) => errors.push(error));
@@ -146,8 +146,8 @@ describe("plain media sources", () => {
   });
 
   it("PREF-01 setPreferredDevice changes the device, and activeDevice follows", async () => {
-    const { headset, getMic } = setup();
-    const mic = getMic({ broadcasting: true });
+    const { headset, createMicrophoneSource } = setup();
+    const mic = createMicrophoneSource({ broadcasting: true });
     const tracks = collect(mic.broadcastTrack);
     const active = collect(mic.activeDevice);
     await until(() => tracks.seen.at(-1)?.label === "Built-in");
@@ -157,11 +157,11 @@ describe("plain media sources", () => {
   });
 
   it("Q-10 a transformation gets a signal that aborts when it is removed", async () => {
-    const { getMic } = setup();
+    const { createMicrophoneSource } = setup();
     const signals: AbortSignal[] = [];
-    const mic = getMic({
+    const mic = createMicrophoneSource({
       broadcasting: true,
-      transformations: [
+      transforms: [
         (track) => new FakeMediaStreamTrack("audio", `gain(${track.label})`)
       ]
     });
@@ -179,8 +179,8 @@ describe("plain media sources", () => {
   });
 
   it("a transformation that rejects gives a TransformFailed error", async () => {
-    const { getMic } = setup();
-    const mic = getMic({ broadcasting: true });
+    const { createMicrophoneSource } = setup();
+    const mic = createMicrophoneSource({ broadcasting: true });
     const errors: SourceError[] = [];
     mic.onError((error) => errors.push(error));
     const tracks = collect(mic.broadcastTrack);
@@ -189,12 +189,12 @@ describe("plain media sources", () => {
     await until(() => errors.length === 1);
     expect(errors[0]?._tag).toBe("TransformFailed");
     // A value is correct also with no subscriber.
-    await until(() => !mic.isSourceEnabled.get());
+    await until(() => !mic.isEnabled.get());
   });
 
   it("dispose releases the hardware", async () => {
-    const { media, getMic } = setup();
-    const mic = getMic({ broadcasting: true });
+    const { media, createMicrophoneSource } = setup();
+    const mic = createMicrophoneSource({ broadcasting: true });
     const tracks = collect(mic.broadcastTrack);
     await until(() => tracks.seen.at(-1)?.label === "Built-in");
     await mic.dispose();
@@ -202,13 +202,13 @@ describe("plain media sources", () => {
   });
 
   it("SS-01 SS-06 the screen share starts the two tracks and stops them", async () => {
-    const { media, getScreenshare } = setup();
-    const screenshare = getScreenshare();
+    const { media, createScreenShareSource } = setup();
+    const screenshare = createScreenShareSource();
     const video = collect(screenshare.video.broadcastTrack);
     const audio = collect(screenshare.audio.broadcastTrack);
     const broadcasting = collect(screenshare.isBroadcasting);
     await until(() => video.seen.length === 2 && audio.seen.length === 2);
-    expect(screenshare.isSourceEnabled.get()).toBe(false);
+    expect(screenshare.isEnabled.get()).toBe(false);
     expect(media.displayMediaCalls).toHaveLength(0);
 
     screenshare.startBroadcasting();
@@ -307,9 +307,9 @@ describe("plain media sources", () => {
   });
 
   it("BUG-51 dispose closes the transforms", async () => {
-    const { getMic } = setup();
+    const { createMicrophoneSource } = setup();
     const signals: AbortSignal[] = [];
-    const mic = getMic({ broadcasting: true });
+    const mic = createMicrophoneSource({ broadcasting: true });
     const tracks = collect(mic.broadcastTrack);
     await until(() => tracks.seen.at(-1)?.label === "Built-in");
     mic.addTransform(async (track, { signal }) => {

@@ -226,13 +226,13 @@ empty. `activeDeviceId$` is not reset when the track is released.
 #### BUG-27 Transformations run two times (Sure)
 
 `enabledContent$` is not shared. `broadcastTrack$` and `localMonitorTrack$`
-each subscribe to it. With `retainIdleTrack` or a monitor subscriber, each
+each subscribe to it. With `keepSourceAlive` or a monitor subscriber, each
 transformation (for example a background blur) runs two times.
 
-#### BUG-28 The `transformations` option of `getMic` and `getCamera` is ignored (Sure)
+#### BUG-28 The `transforms` option of `createMicrophoneSource` and `createCameraSource` is ignored (Sure)
 
-`getDevices.ts:60` reads the option into `_transformations` and does not pass
-it to `makeBroadcastTrack`. Also, a caller `onUnconstrainedDeviceSelection`
+`getDevices.ts:60` reads the option into `_transforms` and does not pass
+it to `makeTrackSource`. Also, a caller `onUnconstrainedDeviceSelection`
 replaces the internal handler and stops PREF-09.
 
 #### BUG-29 The audio sink keeps old tracks (Sure)
@@ -368,10 +368,10 @@ Related: BUG-11.
 
 Fixed in `c20c18c`. Tests: `BUG-36 a pull fails when the session fails`, `BUG-36 a push fails when the session fails`, `BUG-36 pushStream and pullStream fail when the session fails`.
 
-When the session state is `Failed`, `src/effect/client/Realtime.ts:252-260`
+When the session state is `Failed`, `src/effect/client/RealtimeClient.ts:252-260`
 changes it to `Option.none()`, the same value as "no session yet". Each push
 and pull stays in `WaitingForSession` forever. `pushStream` and `pullStream`
-never fail, but their documentation (`Realtime.ts:593`, `:620-621`, and 04) says that they fail.
+never fail, but their documentation (`RealtimeClient.ts:593`, `:620-621`, and 04) says that they fail.
 
 After `Failed`, the session supervisor waits forever (`Session.ts:302`). The
 `RcRef` stays held while a push or pull is open (`Session.ts:305-314`), so no
@@ -413,7 +413,7 @@ in 03 says that `SubscriptionRef` gives this property, which is not correct
 for Effect 4.
 
 The push and pull `state`, `metadata`, and `track` streams
-(`Realtime.ts:423-427`, `:559-563`, `:581`) are built the same way. A slow
+(`RealtimeClient.ts:423-427`, `:559-563`, `:581`) are built the same way. A slow
 consumer gets each old value, and its queue keeps old `MediaStreamTrack` and
 transceiver objects in memory. After a reconnect, a slow consumer of
 `pushed.metadata` can get the `Published` value of the closed session. A probe
@@ -429,7 +429,7 @@ Fixed in `2d73d86`. Tests: `BUG-39 a per-track invalid_session_description of a 
 (pull) fail only the request entry with a `TrackError`. They do not call
 `fail`, so the session is not replaced. `errorAction.ts:66-67` maps a
 per-track `session_error` or `invalid_session_description` to
-`ReplaceSession`. `Realtime.ts:379-383` (push) and `:513-517` (pull) then
+`ReplaceSession`. `RealtimeClient.ts:379-383` (push) and `:513-517` (pull) then
 set `WaitingForSession` and wait for a new session.
 
 No new session comes, so the track stays in `WaitingForSession` while the
@@ -442,7 +442,7 @@ Related: BUG-11.
 
 Fixed in `3c47efe` and `b07384c` (the core), and `6424130` (the React hooks). Tests: `BUG-40 BUG-42 closing a pull during the late update does not wait for tracks/update`, `BUG-40 BUG-42 closing a push during the late apply does not wait for setParameters`, `BUG-40 setPreferredRid during Negotiating is applied`, `BUG-40 setSendEncodings during Negotiating is applied`, `BUG-40 usePushedTrack and usePulledTrack apply a change during negotiation`, `BUG-40 usePushedTrack keeps the value before a failed call as applied`, `BUG-40 usePushedTrack sends a new value after a failed call`.
 
-A push attempt reads `encodings` when it starts (`Realtime.ts:333`).
+A push attempt reads `encodings` when it starts (`RealtimeClient.ts:333`).
 `published` is set only after the negotiation (`:337-340`).
 `setSendEncodings` (`:428-443`) stores the value, then returns with success
 when `published` is empty. Nothing applies the stored value later in that
@@ -466,13 +466,13 @@ Related: BUG-14, BUG-20.
 Fixed in `c20c18c`. Tests: `BUG-41 a failed pull is not requested again after a reconnect`, `BUG-41 a failed push is not sent again after a reconnect`.
 
 04 says that `Failed` means "no more attempts are made". But `publishOn` and
-`pullOn` set `Failed` (`Realtime.ts:383`, `:513-518`) and return normally.
+`pullOn` set `Failed` (`RealtimeClient.ts:383`, `:513-518`) and return normally.
 The `publisher` (`:395-405`) and `puller` (`:527-540`) fibers stay subscribed
 to the session. After a reconnect, the state changes from `Failed` to
 `WaitingForSession`, and the failed track is sent to the SFU again.
 
 Only a failure of the source or of the metadata stream is final
-(`Realtime.ts:413`, `:550`). `pushStream` and `pullStream` stop at the
+(`RealtimeClient.ts:413`, `:550`). `pushStream` and `pullStream` stop at the
 first `Failed`, so they hide the defect. Code that reads `state` directly
 sees it.
 
@@ -480,7 +480,7 @@ sees it.
 
 Fixed in `20112e1`. Tests: `BUG-42 a pull interrupted after the request is sent is closed when the response arrives`, `BUG-42 a push interrupted after the request is sent is closed when the response arrives`, `BUG-42 a push interrupted before the batch is sent is not sent`, `BUG-42 a push starts on the new session without a wait for the old request`, `BUG-42 closing a pull during negotiation does not wait for the response`, `BUG-42 closing a push during negotiation does not wait for the response`, `BUG-42 React Strict Mode on an open session sends one track`.
 
-`Realtime.ts:329-336` (push) and `src/effect/client/internal/Session.ts:148-151`
+`RealtimeClient.ts:329-336` (push) and `src/effect/client/internal/Session.ts:148-151`
 (pull) put `negotiator.push` and `negotiator.pull` in the acquire step of
 `Effect.acquireRelease`. Thus the full request cannot be interrupted: the
 batch delay, the wait for the queue, the HTTP request (up to 5 s), the SDP
@@ -514,7 +514,7 @@ Fixed in `3c47efe`. Tests: `BUG-43 a new pull of the same track after the last c
 
 04 says that, for pulls of the same track, the last `setPreferredRid` call of
 any pull sets the layer. But each pull handle has its own `preferredRid`
-`Ref` (`Realtime.ts:459`). On a new session, the first handle that gets
+`Ref` (`RealtimeClient.ts:459`). On a new session, the first handle that gets
 the `RcMap` entry (`Session.ts:138-153`) supplies the RID. The RIDs of the
 other handles are not sent.
 
@@ -553,7 +553,7 @@ Related: BUG-22.
 
 Fixed in `c20c18c`. Tests: `BUG-45 a push waits for the session when its track arrives during Connecting`, `BUG-45 the attempt count starts again on a new session`, `BUG-45 the attempt count starts again on new metadata`.
 
-- `attempts` (`Realtime.ts:298`, `:467`) is reset only after a success
+- `attempts` (`RealtimeClient.ts:298`, `:467`) is reset only after a success
   (`:348`, `:483`). It is not reset when the session or the pull target
   changes. Each `Effect.retry` (`:375-378`, `:509-512`) starts its schedule
   again, but the `attempt` number continues from the old count. Example:
@@ -569,7 +569,7 @@ Fixed in `c20c18c`. Tests: `BUG-45 a push waits for the session when its track a
 Fixed in `c20c18c`. Test: `BUG-46 PUSH-06 the data poll interval is 100 ms at most`.
 
 PUSH-06 in 01 says that the interval grows to a maximum of 100 ms.
-`Realtime.ts:279` uses a maximum of 500 ms. No decision in this wiki
+`RealtimeClient.ts:279` uses a maximum of 500 ms. No decision in this wiki
 records the change. `Published` can come up to about 500 ms after the track
 starts to send data.
 
@@ -585,7 +585,7 @@ Fixed in `83c8d4a`. Tests: `BUG-47 a device list change does not go back to a fa
 device to `deprioritized` but keeps it in `preferred`.
 `src/effect/client/internal/devicePriority.ts:28-35` examines `preferred`
 first (rank 0), so the failed device stays first. `onDeviceFailure`
-(`src/effect/client/MediaDevice.ts:157-161`) calls only `deprioritize`.
+(`src/effect/client/DeviceSource.ts:157-161`) calls only `deprioritize`.
 
 In one acquisition, the `tried` list (`ResilientTrack.ts:210-219`) skips the
 failed device. But after each change of the device list, the first device is
@@ -620,19 +620,19 @@ Related: BUG-30.
 
 Fixed in `ee17f48`. Test: `BUG-49 a screen share with no audio disables the source when it ends`.
 
-`src/effect/client/Screenshare.ts:156-161`: when the capture has no audio
+`src/effect/client/ScreenShareSource.ts:156-161`: when the capture has no audio
 track, the audio content is `capture.pipe(Stream.switchMap(() => fallbackAudio))`.
 The fallback stream never ends (`FallbackTracks.ts:29`), so the audio content
-stream does not end when the capture ends. `disableSource` runs only when the
-content stream ends (`BroadcastTrack.ts:225-233`).
+stream does not end when the capture ends. `disable` runs only when the
+content stream ends (`TrackSource.ts:225-233`).
 
 The video track disables the source if its content is running. Thus the
 defect occurs when the capture has no audio and the video content is not
 running (`video.stopBroadcasting` with no monitor, or no consumer of the video
-track). Then the user ends the share in the browser, and `isSourceEnabled`
+track). Then the user ends the share in the browser, and `isEnabled`
 stays `true`. This is not what SS-03 and BC-10 in 01 say.
 
-No test covers it. The SS-03 test (`src/tests/Screenshare.test.ts:82-99`) uses
+No test covers it. The SS-03 test (`src/tests/ScreenShareSource.test.ts:82-99`) uses
 a capture with audio.
 
 ### Plain API and React
@@ -645,7 +645,7 @@ Deferred on 2026-12-03. No fix is planned yet.
 is correct for the first value, but it also drops a later change from a value
 to `undefined`. The core API cannot get "no value" in a different way.
 
-- Pull (`src/client/Realtime.ts:297`): after `metadata.set(undefined)`, the
+- Pull (`src/client/RealtimeClient.ts:297`): after `metadata.set(undefined)`, the
   pull stays `Live` with the old track, and no close is sent. A probe showed
   0 close requests.
 - `usePulledTrack` (`src/react/index.ts:111-117`): when the `metadata` prop
@@ -653,7 +653,7 @@ to `undefined`. The core API cannot get "no value" in a different way.
 - `AudioSink.attach` (`src/client/sources.ts:456`): when the input becomes
   `undefined` (for example `pulled.track` after `Closed`), the old track
   stays in the element.
-- Push (`src/client/Realtime.ts:262`) and `usePushedTrack`
+- Push (`src/client/RealtimeClient.ts:262`) and `usePushedTrack`
   (`src/react/index.ts:58-62`): the old track is still sent. PUSH-13 keeps
   the last track when a source completes, so this part can be correct. 05
   must say which behavior is intended.
@@ -663,7 +663,7 @@ to `undefined`. The core API cannot get "no value" in a different way.
 must accept "no value" (for example a stream of `Option`), or the plain layer
 must close and start the core handle again.
 
-The tests at `src/tests/plain/Realtime.test.ts:87-109` cover only
+The tests at `src/tests/plain/RealtimeClient.test.ts:87-109` cover only
 `undefined` to a value, and a value to a different value.
 
 Related: BUG-29.
@@ -698,7 +698,7 @@ Fixed in `6424130`. Tests: `BUG-52 a failed setPreferredRid is logged`, `BUG-52 
 `src/react/index.ts:84-85` (`setSendEncodings`) and `:145-146`
 (`setPreferredRid`) end with `.catch(() => {})` and the comment "The error is
 in the log of the client." Nothing logs these errors: the plain methods
-(`src/client/Realtime.ts:277-280`, `:311-312`) only reject, and the Effect
+(`src/client/RealtimeClient.ts:277-280`, `:311-312`) only reject, and the Effect
 methods return the error with no log. The hook can show `Published` or `Live`
 when the encodings or the layer were not applied.
 
@@ -711,7 +711,7 @@ Fixed in `6424130`. Tests: `BUG-53 usePulledTrack clears preferredRid`, `BUG-53 
 `src/react/index.ts:136-143` returns early when `preferredRid` is
 `undefined`. A change from `"h"` to `undefined` sends nothing, so the SFU
 stays on `"h"`. The value is also used after each re-pull
-(`src/effect/client/Realtime.ts:477`). `setPreferredRid("")` clears the
+(`src/effect/client/RealtimeClient.ts:477`). `setPreferredRid("")` clears the
 preference (`src/tests/Pull.test.ts:250`), but the hook never sends it.
 
 ### Server
@@ -753,10 +753,10 @@ Fixed in `939378f`. Tests: `BUG-55 a device acquisition makes the span of 04`, `
   (`sessionId`, `mid`) add annotations. No log has `trackName`. The warning
   "The session ended" (`Session.ts:279`) is outside the annotated scope.
 - Q-12 says that, with no `onAuthRedirect` handler, the plain API logs an
-  error. `src/client/Realtime.ts:205-207` calls `options.onAuthRedirect?.()`
+  error. `src/client/RealtimeClient.ts:205-207` calls `options.onAuthRedirect?.()`
   and logs nothing.
 - The errors of `Retrying` push and pull states are not logged
-  (`Realtime.ts:365-374`, `:494-506`). `ApiAuthRedirect` maps to `Retry`
+  (`RealtimeClient.ts:365-374`, `:494-506`). `ApiAuthRedirect` maps to `Retry`
   (`errorAction.ts:57`), so a redirect during a push or pull gives no log.
 
 ### Not confirmed

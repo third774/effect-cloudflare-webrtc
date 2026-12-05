@@ -126,14 +126,14 @@ in Hono. The route must accept all methods.
 - Only the browser that made a session can change it
   (`lockSessionToInitiator`, on by default). The response of `sessions/new`
   has a `sessionToken`, and the client sends it in the
-  `X-Realtime-Session-Token` header. There is no cookie.
+  `X-RealtimeClient-Session-Token` header. There is no cookie.
 - Only `Content-Type` and `Accept` go to the Realtime API. Add more with
   `forwardHeaders`.
 - Without `turnServerAppId` and `turnServerAppToken`, the client gets only
   public STUN servers.
 - For a route other than `/realtime/*`, set `prefix` on the server and on
   the client. With a `prefix` on a different origin, your CORS configuration
-  must permit the `X-Realtime-Session-Token` and `Content-Type` headers.
+  must permit the `X-RealtimeClient-Session-Token` and `Content-Type` headers.
 - The route gives TURN credentials to anyone who can reach it. Put your
   application behind authentication, for example Cloudflare Access, before
   you share it widely.
@@ -143,16 +143,16 @@ in Hono. The route must accept all methods.
 ```ts
 import {
   createAudioSink,
-  createRealtime,
-  getCamera,
-  getMic,
+  createRealtimeClient,
+  createCameraSource,
+  createMicrophoneSource,
   writable,
   type TrackMetadata
 } from "effect-cloudflare-webrtc/client";
 
-const realtime = createRealtime(); // prefix: "/realtime"
-const mic = getMic();
-const camera = getCamera();
+const client = createRealtimeClient(); // prefix: "/realtime"
+const mic = createMicrophoneSource();
+const camera = createCameraSource();
 
 // The buttons
 micButton.onclick = () => mic.toggleBroadcasting();
@@ -162,8 +162,8 @@ mic.isBroadcasting.subscribe((isBroadcasting) => {
 mic.onError((error) => console.error(error));
 
 // Push. The track is published until `close()`.
-const pushedMic = realtime.push(mic.broadcastTrack);
-const pushedCamera = realtime.push(camera.broadcastTrack);
+const pushedMic = client.push(mic.broadcastTrack);
+const pushedCamera = client.push(camera.broadcastTrack);
 
 // Send the metadata to the other users, for example with a WebSocket.
 pushedMic.metadata.subscribe((metadata) => {
@@ -175,23 +175,23 @@ const remoteCamera = writable<TrackMetadata | undefined>(undefined);
 websocket.onmessage = (event) =>
   remoteCamera.set(JSON.parse(event.data).metadata);
 
-const pulledCamera = realtime.pull(remoteCamera, { preferredRid: "h" });
+const pulledCamera = client.pull(remoteCamera, { preferredRid: "h" });
 pulledCamera.track.subscribe((track) => {
   video.srcObject = track ? new MediaStream([track]) : null;
 });
 
 // Audio of all remote users in one element
 const sink = createAudioSink({ audioElement });
-const detach = sink.attach(realtime.pull(remoteMic).track);
+const detach = sink.attach(client.pull(remoteMic).track);
 
 // Later
 await pushedCamera.close();
-await realtime.dispose();
+await client.dispose();
 ```
 
-`getScreenshare()` gives the screen share. It has a `video` and an `audio`
+`createScreenShareSource()` gives the screen share. It has a `video` and an `audio`
 track, and each one has its own `broadcastTrack` to push:
-`realtime.push(screenshare.video.broadcastTrack)`. Its
+`client.push(screenshare.video.broadcastTrack)`. Its
 `startBroadcasting()` shows the browser's prompt.
 
 ### `Readable`
@@ -210,7 +210,7 @@ It works with `useSyncExternalStore`, it is a Svelte store, and
 
 ### States
 
-`realtime.session`, `pushed.state`, and `pulled.state` are tagged unions.
+`client.sessionState`, `pushed.state`, and `pulled.state` are tagged unions.
 Use them to show the user what occurs:
 
 ```ts
@@ -231,24 +231,26 @@ pushedMic.state.subscribe((state) => {
 | `Closed`            | `close()` was called.                                                |
 
 A push stays in `WaitingForData` while its track sends no data. The fallback
-audio track of `getMic()` sends no data before the first click or key press
+audio track of `createMicrophoneSource()` sends no data before the first click or key press
 of the user, because the browser does not start an audio context earlier.
 
 ### Mute, and the camera light
 
-`getMic()`, `getCamera()`, and `getScreenshare()` give a `broadcastTrack`
-that changes between the content track and a fallback track (silence, or
+The microphone and camera sources each expose a `broadcastTrack`. The screen
+share source exposes one on each of its audio and video tracks. Each `broadcastTrack`
+changes between the content track and a fallback track (silence, or
 black video). The change uses `replaceTrack`, so other users do not pull
 again.
 
 - `startBroadcasting()` / `stopBroadcasting()`: unmute and mute.
-- `enableSource()` / `disableSource()`: when the source is disabled, the
+- `enable()` / `disable()`: when the source is disabled, the
   device is not acquired.
 - The microphone stays acquired while it is muted, so that the unmute is
-  immediate (`retainIdleTrack`). The camera is released when it stops, so
+  immediate (`keepSourceAlive`). The camera is released when it stops, so
   that the camera light goes off.
-- `localMonitorTrack` is the content also while muted, for a "you talk while
-  you are muted" message.
+- Use `localMonitorTrack` for a local level meter or a “you're muted”
+  reminder. It can carry live audio while muted. Push `broadcastTrack`
+  for the call. Pushing `localMonitorTrack` would bypass mute.
 - `broadcastTrack` and `localMonitorTrack` are active only while they have a
   subscriber. A push is a subscriber.
 
@@ -260,7 +262,7 @@ sample. Nothing comes while no session is open, and `onStats` does not keep a
 session open.
 
 ```ts
-const stop = realtime.onStats((stats) => {
+const stop = client.onStats((stats) => {
   // The round trip to the SFU, from the selected ICE candidate pair.
   console.log(stats.transport?.roundTripTimeMillis);
   // The packets of a pushed track that did not arrive at the SFU, from the
@@ -286,7 +288,7 @@ import {
 } from "effect-cloudflare-webrtc/react";
 
 function RemoteVideo({ metadata }: { metadata: TrackMetadata | undefined }) {
-  const { track, state } = usePulledTrack(realtime, metadata, {
+  const { track, state } = usePulledTrack(client, metadata, {
     preferredRid: "h"
   });
   return <Video track={track} />;
@@ -314,19 +316,19 @@ layers, scopes and streams in place of callbacks and `Readable` values:
 ```ts
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { Mic, Realtime } from "effect-cloudflare-webrtc/effect/client";
+import { MicrophoneSource, RealtimeClient } from "effect-cloudflare-webrtc/effect/client";
 
 const program = Effect.gen(function* () {
-  const realtime = yield* Realtime;
-  const mic = yield* Mic.make();
+  const client = yield* RealtimeClient;
+  const mic = yield* MicrophoneSource.make();
   // The track is published while the scope is open.
-  const pushed = yield* realtime.push(mic.broadcastTrack);
+  const pushed = yield* client.push(mic.broadcastTrack);
   yield* pushed.metadata.pipe(Stream.runForEach(sendToOtherUsers));
 });
 
 program.pipe(
   Effect.scoped,
-  Effect.provide(Realtime.layerBrowser({ prefix: "/realtime" })),
+  Effect.provide(RealtimeClient.layerBrowser({ prefix: "/realtime" })),
   Effect.runFork
 );
 ```

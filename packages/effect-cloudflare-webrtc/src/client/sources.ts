@@ -5,22 +5,22 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import * as CoreAudioSink from "../effect/client/AudioSink";
+import { AudioSink as CoreAudioSink } from "../effect/client/AudioSink";
 import { DevicePreferences } from "../effect/client/DevicePreferences";
-import { Camera, Mic } from "../effect/client/MediaDevice";
+import { CameraSource, MicrophoneSource } from "../effect/client/DeviceSource";
 import { MediaDevices } from "../effect/client/MediaDevices";
-import * as CoreScreenshare from "../effect/client/Screenshare";
+import { ScreenShareSource as CoreScreenShareSource } from "../effect/client/ScreenShareSource";
 import { forward, runtimeServices, settle, streamOf } from "./internal";
 import { Store } from "./Readable";
 
 import type { AudioSinkElement } from "../effect/client/AudioSink";
 import type {
-  BroadcastTrack as CoreBroadcastTrack,
+  TrackSource as CoreTrackSource,
   TrackTransform as CoreTransform
-} from "../effect/client/BroadcastTrack";
-import type { MediaDevice as CoreMediaDevice } from "../effect/client/MediaDevice";
+} from "../effect/client/TrackSource";
+import type { DeviceSource as CoreDeviceSource } from "../effect/client/DeviceSource";
 import type { SafePermissionState } from "../effect/client/MediaDevices";
-import type { ScreenshareTrack as CoreScreenshareTrack } from "../effect/client/Screenshare";
+import type { ScreenShareTrack as CoreScreenShareTrack } from "../effect/client/ScreenShareSource";
 import type { Subscribable } from "../effect/client/Subscribable";
 import type { Readable } from "./Readable";
 import type { SourceError } from "./types";
@@ -41,7 +41,7 @@ export type TrackTransform = (
   context: { signal: AbortSignal }
 ) => MediaStreamTrack | Promise<MediaStreamTrack>;
 
-export interface BroadcastTrack {
+export interface TrackSource {
   /**
    * The track to push. It is the content track while the source is enabled
    * and the broadcast is started, and the fallback track in all other
@@ -55,13 +55,13 @@ export interface BroadcastTrack {
    */
   readonly localMonitorTrack: Readable<MediaStreamTrack | undefined>;
   /** When false, the content source is not acquired. */
-  readonly isSourceEnabled: Readable<boolean>;
+  readonly isEnabled: Readable<boolean>;
   /** True while the content track is in the broadcast track. */
   readonly isBroadcasting: Readable<boolean>;
-  enableSource(): void;
+  enable(): void;
   /** Also stops the broadcast. */
-  disableSource(): void;
-  toggleIsSourceEnabled(): void;
+  disable(): void;
+  toggleEnabled(): void;
   /** Also enables the source. */
   startBroadcasting(): void;
   stopBroadcasting(): void;
@@ -72,25 +72,30 @@ export interface BroadcastTrack {
   addTransform(transform: TrackTransform): () => void;
 }
 
-export interface MediaDeviceOptions {
+export interface DeviceSourceOptions {
   /** The broadcast is started at the start. Default: false. */
   broadcasting?: boolean;
   /**
    * Keeps the device acquired while the broadcast is stopped. Default: true
    * for the microphone, false for the camera.
    */
-  retainIdleTrack?: boolean;
+  keepSourceAlive?: boolean;
   /** The source is enabled at the start. Default: true. */
-  activateSource?: boolean;
+  enabled?: boolean;
   constraints?: Omit<MediaTrackConstraints, "deviceId" | "groupId">;
-  transformations?: TrackTransform[];
+  transforms?: TrackTransform[];
 }
 
-export interface MediaDevice extends BroadcastTrack {
+export interface DeviceSource extends TrackSource {
   readonly permissionState: Readable<PermissionState | "unknown">;
   /** The devices of this kind. Use it for a device selector. */
-  readonly devices: Readable<ReadonlyArray<MediaDeviceInfo>>;
-  /** The device of the acquired track, or the device that is tried first. */
+  readonly availableDevices: Readable<ReadonlyArray<MediaDeviceInfo>>;
+  /**
+   * Show this device in a device selector. It is the device identified by
+   * the captured track, or the first candidate if there is no match.
+   * It can differ from the saved preference and remains available while
+   * idle. An empty device list gives `undefined`.
+   */
   readonly activeDevice: Readable<MediaDeviceInfo | undefined>;
   /** The preference is kept in `localStorage`. */
   setPreferredDevice(device: MediaDeviceInfo): void;
@@ -100,36 +105,36 @@ export interface MediaDevice extends BroadcastTrack {
   dispose(): Promise<void>;
 }
 
-export interface ScreenshareTrackOptions {
+export interface ScreenShareTrackOptions {
   constraints?: MediaTrackConstraints;
   /** The broadcast is started at the start. Default: false. */
   broadcasting?: boolean;
 }
 
-export interface ScreenshareOptions {
+export interface ScreenShareSourceOptions {
   /** The source is enabled at the start. Default: false. */
-  activateSource?: boolean;
+  enabled?: boolean;
   /** Keeps the screen share acquired while the broadcast is stopped. */
-  retainIdleTracks?: boolean;
+  keepSourceAlive?: boolean;
   /** `false` asks for no audio. Default: true. */
-  audio?: boolean | ScreenshareTrackOptions;
-  video?: boolean | ScreenshareTrackOptions;
+  audio?: boolean | ScreenShareTrackOptions;
+  video?: boolean | ScreenShareTrackOptions;
 }
 
-export type ScreenshareTrack = Omit<
-  BroadcastTrack,
-  "isSourceEnabled" | "enableSource" | "disableSource" | "toggleIsSourceEnabled"
+export type ScreenShareTrack = Omit<
+  TrackSource,
+  "isEnabled" | "enable" | "disable" | "toggleEnabled"
 >;
 
-export interface Screenshare {
-  readonly audio: ScreenshareTrack;
-  readonly video: ScreenshareTrack;
-  readonly isSourceEnabled: Readable<boolean>;
+export interface ScreenShareSource {
+  readonly audio: ScreenShareTrack;
+  readonly video: ScreenShareTrack;
+  readonly isEnabled: Readable<boolean>;
   /** True when the audio or the video broadcasts. */
   readonly isBroadcasting: Readable<boolean>;
-  enableSource(): void;
-  disableSource(): void;
-  toggleIsSourceEnabled(): void;
+  enable(): void;
+  disable(): void;
+  toggleEnabled(): void;
   /** Starts the two tracks. The browser prompt shows. */
   startBroadcasting(): void;
   stopBroadcasting(): void;
@@ -155,7 +160,7 @@ export interface AudioSink {
   /** Rejects with a `SinkError`. */
   setSinkId(sinkId: string): Promise<void>;
   /** The audio output devices. */
-  readonly devices: Readable<ReadonlyArray<MediaDeviceInfo>>;
+  readonly availableDevices: Readable<ReadonlyArray<MediaDeviceInfo>>;
   /** False when the browser blocked the element. */
   readonly isPlaying: Readable<boolean>;
   /** Removes all tracks from the element and stops the attachments. */
@@ -312,7 +317,7 @@ const toCoreTransform =
     });
 
 type CoreTrack<E> = Pick<
-  CoreBroadcastTrack<E>,
+  CoreTrackSource<E>,
   | "broadcastTrack"
   | "localMonitorTrack"
   | "isBroadcasting"
@@ -327,7 +332,7 @@ type CoreTrack<E> = Pick<
 const plainTrack = <Handle, E extends SourceError>(
   lazy: Lazy<Handle>,
   pick: (handle: Handle) => CoreTrack<E>
-): ScreenshareTrack => ({
+): ScreenShareTrack => ({
   broadcastTrack: lazy.track((handle) => pick(handle).broadcastTrack),
   localMonitorTrack: lazy.track((handle) => pick(handle).localMonitorTrack),
   isBroadcasting: lazy.state(false, (handle) => pick(handle).isBroadcasting),
@@ -362,13 +367,13 @@ const plainTrack = <Handle, E extends SourceError>(
 });
 
 const plainDevice =
-  (runtime: () => SourcesRuntime, make: typeof Mic.make) =>
-  (options: MediaDeviceOptions = {}): MediaDevice => {
-    const lazy = new Lazy<CoreMediaDevice>(
+  (runtime: () => SourcesRuntime, make: typeof MicrophoneSource.make) =>
+  (options: DeviceSourceOptions = {}): DeviceSource => {
+    const lazy = new Lazy<CoreDeviceSource>(
       runtime,
       make({
         ...options,
-        transformations: options.transformations?.map(toCoreTransform)
+        transforms: options.transforms?.map(toCoreTransform)
       })
     );
     const permission = lazy.state<SafePermissionState>(
@@ -377,18 +382,17 @@ const plainDevice =
     );
     return {
       ...plainTrack(lazy, (handle) => handle),
-      isSourceEnabled: lazy.state(
-        options.activateSource ?? true,
-        (handle) => handle.isSourceEnabled
+      isEnabled: lazy.state(
+        options.enabled ?? true,
+        (handle) => handle.isEnabled
       ),
-      enableSource: () => lazy.command((handle) => handle.enableSource),
-      disableSource: () => lazy.command((handle) => handle.disableSource),
-      toggleIsSourceEnabled: () =>
-        lazy.command((handle) => handle.toggleIsSourceEnabled),
+      enable: () => lazy.command((handle) => handle.enable),
+      disable: () => lazy.command((handle) => handle.disable),
+      toggleEnabled: () => lazy.command((handle) => handle.toggleEnabled),
       permissionState: permission,
-      devices: lazy.state<ReadonlyArray<MediaDeviceInfo>>(
+      availableDevices: lazy.state<ReadonlyArray<MediaDeviceInfo>>(
         [],
-        (handle) => handle.devices
+        (handle) => handle.availableDevices
       ),
       activeDevice: lazy.state<MediaDeviceInfo | undefined>(
         undefined,
@@ -416,35 +420,36 @@ export function makeSources(
 ) {
   return {
     /** The microphone: device selection, resilient acquisition, mute. */
-    getMic: plainDevice(runtime, (options) =>
-      Mic.make({ ...options, fallbackTrack: fallbackTracks.audio })
+    createMicrophoneSource: plainDevice(runtime, (options) =>
+      MicrophoneSource.make({ ...options, fallbackTrack: fallbackTracks.audio })
     ),
     /** The camera: device selection, resilient acquisition, on and off. */
-    getCamera: plainDevice(runtime, (options) =>
-      Camera.make({ ...options, fallbackTrack: fallbackTracks.video })
+    createCameraSource: plainDevice(runtime, (options) =>
+      CameraSource.make({ ...options, fallbackTrack: fallbackTracks.video })
     ),
 
     /** A screen share: an audio and a video track from one browser prompt. */
-    getScreenshare: (options: ScreenshareOptions = {}): Screenshare => {
+    createScreenShareSource: (
+      options: ScreenShareSourceOptions = {}
+    ): ScreenShareSource => {
       const lazy = new Lazy(
         runtime,
-        CoreScreenshare.make({ ...options, fallbackTracks })
+        CoreScreenShareSource.make({ ...options, fallbackTracks })
       );
       const track = (
-        pick: (handle: CoreScreenshare.Screenshare) => CoreScreenshareTrack
+        pick: (handle: CoreScreenShareSource) => CoreScreenShareTrack
       ) => plainTrack(lazy, pick);
       return {
         audio: track((handle) => handle.audio),
         video: track((handle) => handle.video),
-        isSourceEnabled: lazy.state(
-          options.activateSource ?? false,
-          (handle) => handle.isSourceEnabled
+        isEnabled: lazy.state(
+          options.enabled ?? false,
+          (handle) => handle.isEnabled
         ),
         isBroadcasting: lazy.state(false, (handle) => handle.isBroadcasting),
-        enableSource: () => lazy.command((handle) => handle.enableSource),
-        disableSource: () => lazy.command((handle) => handle.disableSource),
-        toggleIsSourceEnabled: () =>
-          lazy.command((handle) => handle.toggleIsSourceEnabled),
+        enable: () => lazy.command((handle) => handle.enable),
+        disable: () => lazy.command((handle) => handle.disable),
+        toggleEnabled: () => lazy.command((handle) => handle.toggleEnabled),
         startBroadcasting: () =>
           lazy.command((handle) => handle.startBroadcasting),
         stopBroadcasting: () =>
@@ -487,9 +492,9 @@ export function makeSources(
           lazy
             .ensure()
             .then((handle) => settle(lazy.runtime(), handle.setSinkId(sinkId))),
-        devices: lazy.state<ReadonlyArray<MediaDeviceInfo>>(
+        availableDevices: lazy.state<ReadonlyArray<MediaDeviceInfo>>(
           [],
-          (handle) => handle.devices
+          (handle) => handle.availableDevices
         ),
         isPlaying: lazy.state(false, (handle) => handle.isPlaying),
         dispose: lazy.dispose

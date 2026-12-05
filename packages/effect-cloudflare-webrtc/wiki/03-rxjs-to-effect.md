@@ -37,27 +37,27 @@ This is the main design decision. See [04 Effect API](./04-api-effect.md).
 
 ## 2. Pattern mapping
 
-| RxJS pattern in `partytracks`                          | Where                         | Effect replacement                                                                        |
-| ------------------------------------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------- |
-| `new Observable(subscriber => teardown)`               | all sources                   | `Effect.acquireRelease` in a `Scope`, or `Stream.callback`                                |
-| `BehaviorSubject`                                      | broadcast flags, device ID    | `SubscriptionRef`                                                                         |
-| `ReplaySubject` (no limit)                             | `transceiver$`                | `PubSub` (live events only)                                                               |
-| `shareReplay({refCount: true, bufferSize: 1})`         | session, push, pull, devices  | `Stream.share({replay: 1})`, or `RcRef` + `SubscriptionRef`                               |
-| `share({resetOnComplete, resetOnError})`               | resilient track, screen share | `RcRef` (a new acquisition after release)                                                 |
-| `switchMap`                                            | all pipelines                 | `Stream.switchMap`, or a fiber that is interrupted and started again (`FiberHandle`)      |
-| `combineLatest`                                        | push, pull, priority          | `Stream.zipLatestAll`, or a read of more than one `SubscriptionRef`                       |
-| `withLatestFrom`                                       | push, pull                    | A read of a `SubscriptionRef`. It always has a value, so BUG-10 cannot occur.             |
-| `distinctUntilChanged`                                 | devices, metadata             | `Stream.changes`, `Stream.changesWith`                                                    |
-| `concat(...attempts, throwError)`                      | resilient track               | A loop in `Effect.gen` that tries each device                                             |
-| `fromEvent`                                            | DOM events                    | `Stream.fromEventListener`, or a listener in `Effect.acquireRelease`                      |
-| `retry` with a delay function                          | session, push, pull           | `Effect.retry` / `Stream.retry` with a `Schedule` (`Schedule.exponential`, a cap, jitter) |
-| `fromFetch` (custom copy)                              | session                       | `HttpClient` from Effect (Q-17). Interruption aborts the request.                         |
-| `FIFOScheduler` (promise chain)                        | negotiation                   | `Semaphore` with one permit, or one worker fiber with a `Queue`                           |
-| `BulkRequestDispatcher` (`setTimeout(0)`)              | push, pull, close             | `Request` + `RequestResolver` (`batchN(32)`), or a `Queue` that a worker drains           |
-| `setTimeout` timers (7 s, 5 s)                         | ICE, signaling, transceiver   | `Effect.timeout`, `Effect.sleep`. `TestClock` controls them in tests.                     |
-| `tap({error})` plus re-entrant `disableSource` (BC-11) | broadcast track               | An explicit `catch` that changes the state and reports the error                          |
-| `logger` with a global level                           | all                           | `Effect.log*` with annotations and spans                                                  |
-| `History` (`EventTarget`)                              | API log                       | A ring buffer in a `Ref` and a `PubSub` of typed events                                   |
+| RxJS pattern in `partytracks`                    | Where                         | Effect replacement                                                                        |
+| ------------------------------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------- |
+| `new Observable(subscriber => teardown)`         | all sources                   | `Effect.acquireRelease` in a `Scope`, or `Stream.callback`                                |
+| `BehaviorSubject`                                | broadcast flags, device ID    | `SubscriptionRef`                                                                         |
+| `ReplaySubject` (no limit)                       | `transceiver$`                | `PubSub` (live events only)                                                               |
+| `shareReplay({refCount: true, bufferSize: 1})`   | session, push, pull, devices  | `Stream.share({replay: 1})`, or `RcRef` + `SubscriptionRef`                               |
+| `share({resetOnComplete, resetOnError})`         | resilient track, screen share | `RcRef` (a new acquisition after release)                                                 |
+| `switchMap`                                      | all pipelines                 | `Stream.switchMap`, or a fiber that is interrupted and started again (`FiberHandle`)      |
+| `combineLatest`                                  | push, pull, priority          | `Stream.zipLatestAll`, or a read of more than one `SubscriptionRef`                       |
+| `withLatestFrom`                                 | push, pull                    | A read of a `SubscriptionRef`. It always has a value, so BUG-10 cannot occur.             |
+| `distinctUntilChanged`                           | devices, metadata             | `Stream.changes`, `Stream.changesWith`                                                    |
+| `concat(...attempts, throwError)`                | resilient track               | A loop in `Effect.gen` that tries each device                                             |
+| `fromEvent`                                      | DOM events                    | `Stream.fromEventListener`, or a listener in `Effect.acquireRelease`                      |
+| `retry` with a delay function                    | session, push, pull           | `Effect.retry` / `Stream.retry` with a `Schedule` (`Schedule.exponential`, a cap, jitter) |
+| `fromFetch` (custom copy)                        | session                       | `HttpClient` from Effect (Q-17). Interruption aborts the request.                         |
+| `FIFOScheduler` (promise chain)                  | negotiation                   | `Semaphore` with one permit, or one worker fiber with a `Queue`                           |
+| `BulkRequestDispatcher` (`setTimeout(0)`)        | push, pull, close             | `Request` + `RequestResolver` (`batchN(32)`), or a `Queue` that a worker drains           |
+| `setTimeout` timers (7 s, 5 s)                   | ICE, signaling, transceiver   | `Effect.timeout`, `Effect.sleep`. `TestClock` controls them in tests.                     |
+| `tap({error})` plus re-entrant `disable` (BC-11) | broadcast track               | An explicit `catch` that changes the state and reports the error                          |
+| `logger` with a global level                     | all                           | `Effect.log*` with annotations and spans                                                  |
+| `History` (`EventTarget`)                        | API log                       | A ring buffer in a `Ref` and a `PubSub` of typed events                                   |
 
 ## 3. What becomes better
 

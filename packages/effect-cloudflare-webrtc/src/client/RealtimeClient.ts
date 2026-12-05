@@ -7,7 +7,7 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import { Realtime as Core } from "../effect/client/Realtime";
+import { RealtimeClient as Core } from "../effect/client/RealtimeClient";
 import { forward, runtimeServices, settle, streamOf } from "./internal";
 import { isReadable, Store } from "./Readable";
 
@@ -24,7 +24,7 @@ import type {
   TransceiverEvent
 } from "./types";
 
-export interface RealtimeOptions {
+export interface RealtimeClientOptions {
   /** Path or full URL of the proxy route. Default: "/realtime". */
   prefix?: string;
   /** Added to the query string of each request. */
@@ -90,8 +90,8 @@ export interface PulledTrack {
   [Symbol.asyncDispose](): Promise<void>;
 }
 
-export interface Realtime {
-  readonly session: Readable<SessionState>;
+export interface RealtimeClient {
+  readonly sessionState: Readable<SessionState>;
   /**
    * Publishes a track until `close()`. With a `Readable`, each new track
    * replaces the track before it, with no new negotiation.
@@ -130,7 +130,7 @@ export interface Realtime {
   [Symbol.asyncDispose](): Promise<void>;
 }
 
-function retrySchedule(retry: NonNullable<RealtimeOptions["retry"]>) {
+function retrySchedule(retry: NonNullable<RealtimeClientOptions["retry"]>) {
   const maxDelay = Duration.millis(retry.maxDelay ?? 10_000);
   const delays = Schedule.exponential(
     Duration.millis(retry.initialDelay ?? 250),
@@ -145,7 +145,7 @@ function retrySchedule(retry: NonNullable<RealtimeOptions["retry"]>) {
     : Schedule.max([delays, Schedule.recurs(retry.maxAttempts)]);
 }
 
-const toConfig = (options: RealtimeOptions): RealtimeConfig => {
+const toConfig = (options: RealtimeClientOptions): RealtimeConfig => {
   const schedule =
     options.retry === undefined ? undefined : retrySchedule(options.retry);
   return {
@@ -161,7 +161,9 @@ const toConfig = (options: RealtimeOptions): RealtimeConfig => {
 };
 
 /** Pushes local tracks to the Realtime SFU and pulls remote tracks from it. */
-export function createRealtime(options: RealtimeOptions = {}): Realtime {
+export function createRealtimeClient(
+  options: RealtimeClientOptions = {}
+): RealtimeClient {
   return createRealtimeFromLayer(
     options,
     Core.layerBrowser({
@@ -174,11 +176,11 @@ export function createRealtime(options: RealtimeOptions = {}): Realtime {
 /** The configuration of the core for these options. Tests use it. */
 export const coreConfig = toConfig;
 
-/** `createRealtime` on a different layer of the core. Tests use it. */
+/** `createRealtimeClient` on a different layer of the core. Tests use it. */
 export function createRealtimeFromLayer(
-  options: RealtimeOptions,
+  options: RealtimeClientOptions,
   layer: Layer.Layer<Core>
-): Realtime {
+): RealtimeClient {
   const runtime = ManagedRuntime.make(
     Layer.provideMerge(layer, runtimeServices(options))
   );
@@ -202,7 +204,7 @@ export function createRealtimeFromLayer(
 
   const session = new Store<SessionState>({ _tag: "Idle" });
   whenReady((service) =>
-    forward(runtime, service.session.changes, session.set)
+    forward(runtime, service.sessionState.changes, session.set)
   );
 
   const maxHistory = Math.max(1, options.maxApiHistory ?? 100);
@@ -269,8 +271,8 @@ export function createRealtimeFromLayer(
     return { handle: started.then(({ handle }) => handle), close };
   };
 
-  const realtime: Realtime = {
-    session,
+  const realtime: RealtimeClient = {
+    sessionState: session,
 
     push: (source, pushOptions = {}) => {
       const trackName = pushOptions.trackName ?? crypto.randomUUID();

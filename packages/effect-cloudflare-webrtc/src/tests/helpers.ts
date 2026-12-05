@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
-import { Realtime } from "../effect/client/Realtime";
+import { RealtimeClient } from "../effect/client/RealtimeClient";
 import { RealtimeApi } from "../effect/client/RealtimeApi";
 import { fakePrefix, FakeSfu } from "./fakes/FakeSfu";
 import { makeFakePeerConnections } from "./fakes/FakeWebRtc";
@@ -13,10 +13,10 @@ import type { FakePeerConnectionsControl } from "./fakes/FakeWebRtc";
 export interface TestEnvironment {
   readonly sfu: FakeSfu;
   readonly peerConnections: FakePeerConnectionsControl;
-  readonly layer: Layer.Layer<Realtime | RealtimeApi>;
+  readonly layer: Layer.Layer<RealtimeClient | RealtimeApi>;
 }
 
-/** `Realtime` on the fake SFU and the fake peer connections. */
+/** `RealtimeClient` on the fake SFU and the fake peer connections. */
 export function makeTestEnvironment(
   config: RealtimeConfig = {}
 ): TestEnvironment {
@@ -28,7 +28,7 @@ export function makeTestEnvironment(
     sfu,
     peerConnections: fake.control,
     layer: Layer.merge(
-      Realtime.layer(options).pipe(
+      RealtimeClient.layer(options).pipe(
         Layer.provide(fake.layer),
         Layer.provide(api)
       ),

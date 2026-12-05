@@ -5,7 +5,7 @@ import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import * as AudioSink from "../effect/client/AudioSink";
+import { AudioSink } from "../effect/client/index";
 import {
   FakeMediaBackend,
   FakeMediaStream,
@@ -14,7 +14,7 @@ import {
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
 import { advance, eventually, eventuallyEffect } from "./helpers";
 
-import type { AudioSinkElement } from "../effect/client/AudioSink";
+import type { AudioSinkElement } from "../effect/client/index";
 
 globalThis.MediaStream = FakeMediaStream;
 
@@ -72,7 +72,9 @@ describe("AudioSink", () => {
       const media = new FakeMediaBackend();
       const element = new FakeAudioElement();
       return Effect.gen(function* () {
-        const sink = yield* AudioSink.make({ audioElement: element });
+        const sink: AudioSink = yield* AudioSink.make({
+          audioElement: element
+        });
         yield* sink.attach(
           Stream.concat(Stream.make(audio("a")), Stream.never)
         );
@@ -193,9 +195,9 @@ describe("AudioSink", () => {
         audioElement: new FakeAudioElement()
       });
       yield* eventuallyEffect(
-        Effect.map(sink.devices.get, (list) => list.length === 1)
+        Effect.map(sink.availableDevices.get, (list) => list.length === 1)
       );
-      expect(yield* sink.devices.get).toEqual([speaker]);
+      expect(yield* sink.availableDevices.get).toEqual([speaker]);
     }).pipe(Effect.provide(media.layer));
   });
 
