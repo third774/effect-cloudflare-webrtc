@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import type { TransformFailed } from "./Errors";
 import * as Effect from "effect/Effect";
@@ -12,11 +13,11 @@ import {
   type SourceModel,
   type TrackSource
 } from "./TrackSource";
-import { DevicePreferences } from "./DevicePreferences";
+import { DevicePreferences, type DeviceRanking } from "./DevicePreferences";
 import { blackVideoTrack, inaudibleAudioTrack } from "./FallbackTracks";
 import { MediaDevices, sameDeviceList } from "./MediaDevices";
 import { resilientTrack } from "./ResilientTrack";
-import { matchesDevice, sortByPriority } from "./internal/devicePriority";
+import { rankDevices, resolveDevice } from "./internal/devicePriority";
 import { identical } from "./internal/identical";
 import { withMicrotaskScheduler } from "./internal/scheduler";
 
@@ -89,18 +90,24 @@ export interface DeviceSource extends Omit<
 
 interface DeviceState {
   readonly devices: Option.Option<ReadonlyArray<MediaDeviceInfo>>;
-  readonly preferred: DeviceReference | undefined;
-  readonly deprioritized: ReadonlyArray<DeviceReference>;
+  readonly ranking: DeviceRanking;
+  readonly automatic?: DeviceReference | undefined;
+  readonly acquiredAt: number;
   readonly activeDeviceId: Option.Option<string>;
   readonly permission: SafePermissionState;
 }
 
-const priority = (state: DeviceState) =>
-  sortByPriority(
-    Option.getOrElse(state.devices, () => []),
-    state.preferred,
-    state.deprioritized
+const devicesOf = (state: DeviceState) =>
+  Option.getOrElse(state.devices, () => []);
+const ranked = (state: DeviceState) =>
+  rankDevices(
+    devicesOf(state),
+    state.ranking.choices,
+    state.ranking.deprioritized.filter((f) => f.retryAt > state.acquiredAt),
+    state.automatic
   );
+const priority = (state: DeviceState) =>
+  ranked(state).map((item) => item.device);
 
 const makeDevice =
   (defaults: {
@@ -124,8 +131,8 @@ const makeDevice =
       const preferences = yield* DevicePreferences;
       const state = yield* SubscriptionRef.make<DeviceState>({
         devices: Option.none(),
-        preferred: yield* preferences.preferred(kind).get,
-        deprioritized: yield* preferences.deprioritized(kind).get,
+        ranking: yield* preferences.ranking(kind).get,
+        acquiredAt: yield* Clock.currentTimeMillis,
         activeDeviceId: Option.none(),
         permission: "unknown"
       });
@@ -149,14 +156,10 @@ const makeDevice =
         ),
         (current, devices) => ({ ...current, devices: Option.some(devices) })
       );
-      yield* follow(
-        preferences.preferred(kind).changes,
-        (current, preferred) => ({ ...current, preferred })
-      );
-      yield* follow(
-        preferences.deprioritized(kind).changes,
-        (current, deprioritized) => ({ ...current, deprioritized })
-      );
+      yield* follow(preferences.ranking(kind).changes, (current, ranking) => ({
+        ...current,
+        ranking
+      }));
       yield* follow(
         media.permissionState(defaults.permission),
         (current, permission) => ({ ...current, permission })
@@ -172,6 +175,13 @@ const makeDevice =
       const setActiveDeviceId = (activeDeviceId: Option.Option<string>) =>
         SubscriptionRef.update(state, (current) => ({
           ...current,
+          // Remember the last working input locally when capture ends.
+          automatic: Option.isNone(activeDeviceId)
+            ? (devicesOf(current).find(
+                (d) =>
+                  d.deviceId === Option.getOrUndefined(current.activeDeviceId)
+              ) ?? current.automatic)
+            : current.automatic,
           activeDeviceId
         }));
 
@@ -184,22 +194,32 @@ const makeDevice =
           Stream.map(priority),
           Stream.changesWith(sameDeviceList)
         ),
+        priorityReason: (device) =>
+          Effect.map(
+            SubscriptionRef.get(state),
+            (current) =>
+              ranked(current).find(
+                (item) => item.device.deviceId === device.deviceId
+              )?.reason ?? "unknown"
+          ),
         onDeviceFailure: (device) =>
-          preferences
-            .deprioritize(device)
-            .pipe(Effect.andThen(PubSub.publish(failures, device))),
-        onUnconstrainedDeviceSelection: (device) =>
-          Effect.gen(function* () {
-            const current = yield* SubscriptionRef.get(state);
-            // The browser can select a device that failed. The user did not
-            // select it, so it stays deprioritized.
-            if (
-              current.deprioritized.some((item) => matchesDevice(item, device))
-            ) {
-              return;
-            }
-            yield* preferences.setPreferred(device);
-          })
+          Effect.flatMap(SubscriptionRef.get(state), (current) =>
+            preferences.deprioritize(device, devicesOf(current))
+          ).pipe(Effect.andThen(PubSub.publish(failures, device))),
+        onStableDevice: (device) =>
+          Effect.flatMap(SubscriptionRef.get(state), (current) => {
+            const devices = devicesOf(current);
+            return current.ranking.deprioritized.some(
+              (f) => resolveDevice(devices, f)?.deviceId === device.deviceId
+            )
+              ? preferences.recovered(device, devices)
+              : Effect.void;
+          }),
+        onUnconstrainedDeviceSelection: (automatic) =>
+          SubscriptionRef.update(state, (current) => ({
+            ...current,
+            automatic
+          }))
       }).pipe(
         Stream.tap((track) =>
           setActiveDeviceId(Option.fromNullishOr(track.getSettings().deviceId))
@@ -288,7 +308,16 @@ const makeDevice =
           void,
           SourceError | TransformFailed
         >());
-        return broadcast.enable.pipe(Effect.andThen(Deferred.await(waiter)));
+        return Effect.flatMap(Clock.currentTimeMillis, (acquiredAt) =>
+          SubscriptionRef.update(state, (current) =>
+            Option.isSome(current.activeDeviceId)
+              ? current
+              : { ...current, acquiredAt }
+          )
+        ).pipe(
+          Effect.andThen(broadcast.enable),
+          Effect.andThen(Deferred.await(waiter))
+        );
       });
       const startBroadcasting = Effect.andThen(
         broadcast.startBroadcasting,
@@ -340,7 +369,10 @@ const makeDevice =
           const activeId = Option.getOrUndefined(current.activeDeviceId);
           return list.find((device) => device.deviceId === activeId) ?? list[0];
         }),
-        setPreferredDevice: preferences.setPreferred,
+        setPreferredDevice: (device) =>
+          Effect.flatMap(SubscriptionRef.get(state), (current) =>
+            preferences.setPreferred(device, devicesOf(current))
+          ),
         deviceFailures: Stream.fromPubSub(failures)
       };
     });

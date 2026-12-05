@@ -5,7 +5,10 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import { DevicePreferences } from "../effect/client/DevicePreferences";
-import { sortByPriority } from "../effect/client/internal/devicePriority";
+import {
+  rankDevices,
+  sortByPriority
+} from "../effect/client/internal/devicePriority";
 import { makeDevice } from "./fakes/FakeMedia";
 import { advance, eventuallyEffect } from "./helpers";
 
@@ -49,7 +52,8 @@ describe("DevicePreferences", () => {
         yield* preferences.setPreferred(headset);
         expect(yield* preferences.preferred("audioinput").get).toEqual({
           kind: "audioinput",
-          label: "Headset"
+          label: "Headset",
+          deviceId: headset.deviceId
         });
         expect(yield* preferences.preferred("videoinput").get).toBeUndefined();
         expect(
@@ -58,7 +62,12 @@ describe("DevicePreferences", () => {
               "effect-cloudflare-webrtc:audioinput-preferred-device"
             ) ?? ""
           )
-        ).toEqual({ kind: "audioinput", label: "Headset" });
+        ).toEqual({
+          kind: "audioinput",
+          label: "Headset",
+          deviceId: headset.deviceId,
+          history: []
+        });
       }).pipe(Effect.provide(DevicePreferences.layerStorage(fake.storage)));
     }
   );
@@ -77,11 +86,10 @@ describe("DevicePreferences", () => {
       const preferences = yield* DevicePreferences;
       expect(yield* preferences.preferred("videoinput").get).toEqual({
         kind: "videoinput",
-        label: "Camera"
+        label: "Camera",
+        deviceId: camera.deviceId
       });
-      expect(yield* preferences.deprioritized("audioinput").get).toEqual([
-        { kind: "audioinput", label: "USB Microphone" }
-      ]);
+      expect(yield* preferences.deprioritized("audioinput").get).toEqual([]);
     }).pipe(Effect.provide(DevicePreferences.layerStorage(fake.storage)));
   });
 
@@ -184,17 +192,55 @@ describe("sortByPriority", () => {
     label: device.label
   });
 
+  it("distinguishes identical labels and ignores ambiguous legacy choices", () => {
+    const other = makeDevice("audioinput", headset.label, "other");
+    const devices = [headset, other];
+    expect(sortByPriority(devices, other, [])).toEqual([other, headset]);
+    expect(sortByPriority(devices, undefined, [headset])).toEqual([
+      other,
+      headset
+    ]);
+    expect(
+      rankDevices(devices, [reference(headset)], []).map((d) => d.reason)
+    ).toEqual(["default", "default"]);
+  });
+  it.effect(
+    "remembers explicit choices in order and doubles the cooldown until recovery",
+    () =>
+      Effect.gen(function* () {
+        const prefs = yield* DevicePreferences;
+        yield* prefs.setPreferred(usb);
+        yield* prefs.setPreferred(headset);
+        yield* prefs.deprioritize(headset);
+        yield* prefs.deprioritize(headset);
+        const state = yield* prefs.ranking("audioinput").get;
+        expect(state.deprioritized[0]).toMatchObject({
+          failures: 2,
+          retryAt: 120000
+        });
+        expect(
+          rankDevices(
+            [builtIn, usb, headset],
+            state.choices,
+            state.deprioritized,
+            builtIn
+          ).map((d) => d.reason)
+        ).toEqual(["previously-selected", "local-fallback", "recent-failure"]);
+        yield* prefs.recovered(headset);
+        expect(yield* prefs.deprioritized("audioinput").get).toEqual([]);
+      }).pipe(Effect.provide(DevicePreferences.layerMemory))
+  );
   it("PREF-01 the preferred device is first", () => {
     expect(
       labels(sortByPriority([builtIn, headset, usb], reference(usb), []))
     ).toEqual(["USB Microphone", "Built-in Microphone", "Headset"]);
   });
 
-  it("PREF-02 a device is matched by kind and label, not by device ID", () => {
+  it("PREF-02 a rotated ID falls back to a unique label", () => {
     const replugged = makeDevice("audioinput", "Headset", "a-new-id");
     const sameLabel = makeDevice("audiooutput", "Headset");
     expect(
-      sortByPriority([builtIn, sameLabel, replugged], reference(headset), [])
+      sortByPriority([builtIn, sameLabel, replugged], headset, [])
     ).toEqual([replugged, builtIn, sameLabel]);
   });
 

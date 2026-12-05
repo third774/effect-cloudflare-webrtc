@@ -166,7 +166,15 @@ describe("sortByPriority (property)", () => {
     fc.assert(
       fc.property(input, ({ devices, preferred, deprioritized }) => {
         const sorted = sortByPriority(devices, preferred, deprioritized);
-        const groups = sorted.map((d) => group(d, preferred, deprioritized));
+        const unique = (r: DeviceReference) =>
+          !!r.label && devices.filter((d) => matches(r, d)).length === 1;
+        const groups = sorted.map((d) =>
+          group(
+            d,
+            preferred && unique(preferred) ? preferred : undefined,
+            deprioritized.filter(unique)
+          )
+        );
         expect(groups).toEqual([...groups].sort((a, b) => a - b));
         for (let i = 1; i < sorted.length; i++) {
           const before = sorted[i - 1];

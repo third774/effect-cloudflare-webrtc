@@ -174,20 +174,20 @@ Source: `client/resilientTrack$.ts` (line 94), `client/trackIsHealthy.ts`.
 
 ## 9. Device priority and preference
 
-Source: `client/deviceManager.ts`, `client/getDevices.ts`.
+See [input selection](../docs/effect-api.md#how-the-source-chooses-an-input) and `src/effect/client/DevicePreferences.ts`.
 
-| ID      | Behavior                                                                                                                                                                                                                                                                                                                  | Carry                | Status |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------ |
-| PREF-01 | `setPreferredDevice(device)` stores the preference in `localStorage` (`partytracks-{kind}-preferred-device`). The preferred device is first in the priority list.                                                                                                                                                         | Keep                 | Done   |
-| PREF-02 | Devices are matched by `kind` and `label`, not by `deviceId`, because device IDs can change.                                                                                                                                                                                                                              | Keep                 | Done   |
-| PREF-03 | A device that fails the health check is put in a deprioritized list in `localStorage` (`partytracks-{kind}-deprioritized-devices`). Deprioritized devices go after the others, also when the device is the preferred device. The stored preferred device is kept, so the device is first again after the user selects it. | Fix (BUG-24, BUG-47) | Done   |
-| PREF-04 | `setPreferredDevice` is intended to remove the device from the deprioritized list.                                                                                                                                                                                                                                        | Fix (BUG-24)         | Done   |
-| PREF-05 | Devices with "virtual" or "iphone microphone" in the label go to the end of the list.                                                                                                                                                                                                                                     | Fix (BUG-25)         | Done   |
-| PREF-06 | Preferences are synchronized between tabs (the `storage` event) and inside the same tab (a `storage` event that the library dispatches).                                                                                                                                                                                  | Keep                 | Done   |
-| PREF-07 | When `localStorage` is not available, the preferences are kept in memory.                                                                                                                                                                                                                                                 | Keep                 | Done   |
-| PREF-08 | `activeDevice$` is the device of the acquired track. If there is none, it is the first device in the priority list.                                                                                                                                                                                                       | Fix (BUG-26)         | Done   |
-| PREF-09 | The device that the user selected in the browser selector (ACQ-11) becomes the preferred device. A deprioritized device is not reported: the browser selected it, not the user.                                                                                                                                           | Fix (BUG-47)         | Done   |
-| PREF-10 | When the preferred device is not available, the other devices are tried. When it becomes available, the library changes to it (ACQ-09).                                                                                                                                                                                   | Keep                 | Done   |
+| ID      | Behavior                                                                                                                                 | Carry        | Status |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ------ |
+| PREF-01 | Explicit selections are remembered in most-recent-first order per kind.                                                                  | Updated      | Done   |
+| PREF-02 | Match by kind and ID, then by a unique nonempty label of that kind.                                                                      | Updated      | Done   |
+| PREF-03 | Failures temporarily lower priority. The cooldown doubles from one minute up to one day. See the input selection guide for recovery.     | Updated      | Done   |
+| PREF-04 | Selecting a device clears its penalty.                                                                                                   | Updated      | Done   |
+| PREF-05 | Virtual and iPhone microphones are last by default.                                                                                      | Updated      | Done   |
+| PREF-06 | Preferences are synchronized between tabs (the `storage` event) and inside the same tab (a `storage` event that the library dispatches). | Keep         | Done   |
+| PREF-07 | When `localStorage` is not available, the preferences are kept in memory.                                                                | Keep         | Done   |
+| PREF-08 | `activeDevice$` is the device of the acquired track. If there is none, it is the first device in the priority list.                      | Fix (BUG-26) | Done   |
+| PREF-09 | An unconstrained browser choice stays local to the source and preserves explicit history.                                                | Updated      | Done   |
+| PREF-10 | Available explicit choices take precedence in saved order unless temporarily penalized.                                                  | Updated      | Done   |
 
 ## 10. Broadcast track
 

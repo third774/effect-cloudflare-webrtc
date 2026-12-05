@@ -1,47 +1,73 @@
-/** A device is identified by kind and label. Device IDs can change. */
 export interface DeviceReference {
   readonly kind: MediaDeviceKind;
   readonly label: string;
+  readonly deviceId?: string;
 }
 
-export const matchesDevice = (
-  reference: DeviceReference,
-  device: MediaDeviceInfo
-) => reference.kind === device.kind && reference.label === device.label;
+export interface DeviceFailure extends DeviceReference {
+  readonly retryAt: number;
+  readonly failures: number;
+}
 
-// These devices are rarely the device that the user wants.
-const isUnlikely = (device: MediaDeviceInfo) => {
-  const label = device.label.toLowerCase();
-  return label.includes("virtual") || label.includes("iphone microphone");
-};
+export function resolveDevice(
+  devices: readonly MediaDeviceInfo[],
+  ref: DeviceReference
+) {
+  const exact =
+    ref.deviceId &&
+    devices.find((d) => d.kind === ref.kind && d.deviceId === ref.deviceId);
+  if (exact) return exact;
+  if (!ref.label) return undefined;
+  const matches = devices.filter(
+    (d) => d.kind === ref.kind && d.label === ref.label
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
 
-/**
- * The sequence in which the devices are tried: the preferred device, then
- * the other devices, then the deprioritized devices, then the virtual
- * devices. A deprioritized device goes after the other devices, also when it
- * is the preferred device. Devices of one group keep their sequence.
- */
-export function sortByPriority(
-  devices: ReadonlyArray<MediaDeviceInfo>,
-  preferred: DeviceReference | undefined,
-  deprioritized: ReadonlyArray<DeviceReference>
-): ReadonlyArray<MediaDeviceInfo> {
-  const rank = (device: MediaDeviceInfo) => {
-    const isDeprioritized = deprioritized.some((item) =>
-      matchesDevice(item, device)
-    );
-    if (
-      !isDeprioritized &&
-      preferred !== undefined &&
-      matchesDevice(preferred, device)
-    ) {
-      return 0;
-    }
-    if (isUnlikely(device)) return 3;
-    return isDeprioritized ? 2 : 1;
-  };
+export function rankDevices(
+  devices: readonly MediaDeviceInfo[],
+  choices: readonly DeviceReference[],
+  failures: readonly DeviceReference[],
+  automatic?: DeviceReference
+) {
+  const selected = choices.map((ref) => resolveDevice(devices, ref));
+  const failed = new Set(failures.map((ref) => resolveDevice(devices, ref)));
+  const fallback = automatic && resolveDevice(devices, automatic);
   return devices
-    .map((device, index) => ({ device, index, rank: rank(device) }))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
-    .map(({ device }) => device);
+    .map((device) => {
+      const index = selected.indexOf(device);
+      const label = device.label.toLowerCase();
+      const unlikely =
+        label.includes("virtual") || label.includes("iphone microphone");
+      if (failed.has(device))
+        return {
+          device,
+          rank: choices.length + (unlikely ? 3 : 2),
+          reason: "recent-failure"
+        };
+      if (index >= 0)
+        return {
+          device,
+          rank: index,
+          reason: index === 0 ? "preferred" : "previously-selected"
+        };
+      if (device === fallback)
+        return { device, rank: choices.length, reason: "local-fallback" };
+      return {
+        device,
+        rank: choices.length + (unlikely ? 3 : 1),
+        reason: unlikely ? "unlikely" : "default"
+      };
+    })
+    .sort((a, b) => a.rank - b.rank);
+}
+
+export function sortByPriority(
+  devices: readonly MediaDeviceInfo[],
+  preferred: DeviceReference | undefined,
+  deprioritized: readonly DeviceReference[]
+) {
+  return rankDevices(devices, preferred ? [preferred] : [], deprioritized).map(
+    (item) => item.device
+  );
 }

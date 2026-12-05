@@ -33,7 +33,12 @@ export type {
   SafePermissionState
 } from "./MediaDevices";
 export { DevicePreferences } from "./DevicePreferences";
-export type { DeviceReference, PreferenceStorage } from "./DevicePreferences";
+export type {
+  DeviceFailure,
+  DeviceRanking,
+  DeviceReference,
+  PreferenceStorage
+} from "./DevicePreferences";
 export { resilientTrack, trackIsHealthy } from "./ResilientTrack";
 export type { ResilientTrackOptions } from "./ResilientTrack";
 export { blackVideoTrack, inaudibleAudioTrack } from "./FallbackTracks";

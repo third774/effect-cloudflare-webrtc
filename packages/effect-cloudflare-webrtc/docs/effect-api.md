@@ -391,6 +391,48 @@ For a device selector:
 - `deviceFailures`: each device that gave a track that does not work. The
   next device is tried.
 
+### How the source chooses an input
+
+Each explicit selection moves that camera or microphone to the front of its
+own history. If your first choice is missing, the source tries your other
+choices in order. It then tries the browser selection or last working input
+remembered by this source, followed by ordinary inputs in browser order.
+Automatic choices stay local to the source. Only explicit choices update
+the saved order.
+
+The source matches the device ID within its kind. If the ID changes, a
+nonempty label can identify the device only when exactly one input matches.
+Older saved preferences still work. The library ignores unlabeled choices
+and old failure records that have no expiry.
+
+A failed input goes behind ordinary inputs for one minute. Another failure
+before recovery doubles the delay, up to one day. The count resets a day
+after the last cooldown ends. Selecting the input
+or capturing successfully for a minute clears its penalty. The source checks
+expiry when capture starts, so a timer alone cannot interrupt a call.
+Inputs labeled “virtual” or “iPhone microphone” come last unless selected.
+A failed input in this group stays last.
+
+Inspect `device.priority.reason` on a `realtime.acquire` span to see why
+the source tried that input. Values include `preferred`, `previously-selected`,
+`local-fallback`, `default`, `recent-failure`,
+`unlikely`, and `unknown` if the input disappeared.
+
+### Migrating a custom preference service
+
+The built-in layers handle migration automatically. An older saved choice
+becomes the first history entry. Older records cannot tell whether the user
+or browser chose that device.
+
+Custom implementations of `DevicePreferences` must provide
+`ranking(kind)`, a `Subscribable<DeviceRanking>` containing ordered `choices`
+and `deprioritized` failures together. Each `DeviceFailure` includes a
+failure count (`failures`) and a Unix timestamp in milliseconds (`retryAt`).
+The `deprioritized(kind)` accessor also returns these records, including
+expired entries retained for backoff. Implement `recovered(device, devices?)`
+to clear the matching failure without changing the order. The optional
+device list lets mutations resolve rotated IDs safely.
+
 ## Screen share
 
 `ScreenShareSource.make(options)` gives a screen share with an `audio` and a
