@@ -2,7 +2,7 @@
 
 `effect-cloudflare-webrtc` pushes and pulls audio and video tracks with the
 [Cloudflare Realtime SFU](https://developers.cloudflare.com/realtime/sfu/).
-It does the WebRTC negotiation, the reconnects, the device selection, and
+It does the WebRTC negotiation, the reconnects, the device selection with fallbacks, and
 the mute behavior. It is inspired by
 [`partytracks`](https://github.com/cloudflare/partykit/tree/main/packages/partytracks).
 
