@@ -2,11 +2,17 @@
 
 `effect-cloudflare-webrtc` lets browsers send and receive audio and video
 through the [Cloudflare Realtime SFU](https://developers.cloudflare.com/realtime/sfu/).
-It handles WebRTC negotiation, reconnects, device selection with fallbacks, and muting.
+It handles WebRTC negotiation, reconnects, and device selection with
+fallbacks. You can mute the microphone or turn off the camera without
+interrupting the call.
 
-**Your app decides who sees and hears whom.** You can build a room, a
-one-to-one call, or a broadcast. The library works with individual tracks,
-so you can pull someone's microphone without pulling their camera.
+**Your app decides who sees and hears whom.** Each browser can pull
+individual tracks, such as someone's microphone without their camera.
+You can build rooms, one-to-one calls, or broadcasts.
+
+You can also skip rooms entirely. In a game with proximity voice chat,
+each player hears only nearby players. As players move, your app changes
+which microphone tracks each browser pulls.
 
 Suppose Alice shares her camera with Bob. To push or pull a track, each
 browser sends setup requests through your server.
@@ -266,7 +272,7 @@ A push stays in `WaitingForData` while its track sends no data. The fallback
 audio track of `createMicrophoneSource()` sends no data before the first click or key press
 of the user, because the browser does not start an audio context earlier.
 
-### Mute, and the camera light
+### Muting the microphone and turning off the camera
 
 The microphone and camera sources each expose a `broadcastTrack`. The screen
 share source exposes one on each of its audio and video tracks. Each `broadcastTrack`
@@ -274,10 +280,11 @@ changes between the content track and a fallback track (silence, or
 black video). The change uses `replaceTrack`, so other users do not pull
 again.
 
-- `startBroadcasting()` / `stopBroadcasting()`: unmute and mute.
+- Use `stopBroadcasting()` to mute the microphone or turn off the camera.
+  Use `startBroadcasting()` to resume sending audio or video.
 - `enable()` / `disable()`: when the source is disabled, the
   device is not acquired.
-- The microphone stays acquired while it is muted, so that the unmute is
+- By default, the microphone stays acquired while it is muted, so that the unmute is
   immediate (`keepSourceAlive`). The camera is released when it stops, so
   that the camera light goes off.
 - Use `localMonitorTrack` for a local level meter or a “you're muted”
