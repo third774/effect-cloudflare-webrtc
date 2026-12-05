@@ -22,6 +22,12 @@
         "default": "./dist/server/index.js"
       }
     },
+    "./effect/server": {
+      "import": {
+        "types": "./dist/effect/server/index.d.ts",
+        "default": "./dist/effect/server/index.js"
+      }
+    },
     "./effect/client": {
       "import": {
         "types": "./dist/effect/client/index.d.ts",

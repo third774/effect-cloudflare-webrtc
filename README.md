@@ -111,7 +111,8 @@ The examples use the plain client API. If your app uses Effect, see the
 | `effect-cloudflare-webrtc/client`        | The plain client API, for applications that do not use Effect. |
 | `effect-cloudflare-webrtc/react`         | React hooks for the plain client API.                          |
 | `effect-cloudflare-webrtc/server`        | The route that adds the SFU app token.                         |
-| `effect-cloudflare-webrtc/effect/client` | The Effect API, for applications that are built with Effect.   |
+| `effect-cloudflare-webrtc/effect/client` | The Effect client API.                                       |
+| `effect-cloudflare-webrtc/effect/server` | The Effect handler and router layer for the SFU proxy.         |
 
 ## Server
 
@@ -346,6 +347,25 @@ function MicButton() {
 Make the client and the devices outside the components, or in a context.
 
 ## Effect API
+
+On the server, mount the proxy on your Effect router. The JavaScript
+`routeRealtimeRequest` wrapper runs the same implementation with Fetch.
+
+```ts
+import { FetchHttpClient, HttpRouter } from "effect/http";
+import { Realtime } from "effect-cloudflare-webrtc/effect/server";
+
+const RealtimeLive = Realtime.layer({
+  appId: env.SFU_APP_ID,
+  token: env.SFU_APP_TOKEN,
+  turnServerAppId: env.TURN_SERVER_APP_ID,
+  turnServerAppToken: env.TURN_SERVER_APP_TOKEN
+}).pipe(HttpRouter.provideRequest(FetchHttpClient.layer));
+```
+
+Protect this route with your application's access checks. See the
+[Effect server guide](./packages/effect-cloudflare-webrtc/docs/effect-api.md#server)
+for custom handlers and HttpApi integration.
 
 For an application that is built with Effect, use
 `effect-cloudflare-webrtc/effect/client` instead of the plain client API.

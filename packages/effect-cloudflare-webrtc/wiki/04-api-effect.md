@@ -6,8 +6,8 @@ each part names, and the differences from the first sketch are in
 [06](./06-open-questions.md), "Changes in phases 8 to 14".** The target is
 `effect@^4`.
 
-Entry point: `effect-cloudflare-webrtc/effect/client`. `effect-cloudflare-webrtc/effect/server` is
-reserved (Q-01).
+The client and server entry points are documented in the
+[Effect API guide](../docs/effect-api.md).
 
 ## 1. Design rules
 

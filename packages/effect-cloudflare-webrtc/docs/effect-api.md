@@ -1,16 +1,53 @@
 # The Effect API
 
-`effect-cloudflare-webrtc/effect/client` is the API for applications that
-are built with [Effect](https://effect.website) (version 4). All logic of the
-library is in this API. The plain client API in the
-[README](../../../README.md) is a wrapper around it.
+The plain JavaScript client and server wrap the Effect 4 implementations.
+Follow the [setup instructions](../../../README.md) for the SFU app and TURN key.
 
-Use this API in place of the plain client API when your application uses
-Effect. It gives services, layers, scopes and streams in place of callbacks
-and `Readable` values, and each error has a type.
+## Server
 
-The install, the SFU app, the TURN key and the server route are the same for
-the two APIs. Do the steps in the [README](../../../README.md) first.
+```ts
+import { FetchHttpClient, HttpRouter } from "effect/http";
+import { Realtime } from "effect-cloudflare-webrtc/effect/server";
+
+const options = { appId: env.SFU_APP_ID, token: env.SFU_APP_TOKEN };
+const RealtimeLive = Realtime.layer(options).pipe(
+  HttpRouter.provideRequest(FetchHttpClient.layer)
+);
+```
+
+The layer registers every method under `/realtime/*`. Set `prefix` on both
+client and server to change the path. Add `turnServerAppId` and
+`turnServerAppToken` for TURN. All [server options](../../../README.md#server)
+apply except `fetch`. Supply an Effect `HttpClient` to select the transport.
+
+With HttpApi, merge the route with your implemented API using
+`Layer.mergeAll(ApiLive, RealtimeLive)`. The route lives outside the API
+schema and OpenAPI document. Middleware on the API or its groups does
+not protect this route. Apply shared router authentication or check
+access in a custom handler before issuing sessions or TURN credentials.
+
+For example, given an authorization effect that fails on denied access,
+mount this route in place of the layer above.
+
+```ts
+import { Effect } from "effect";
+
+const ProtectedRealtime = HttpRouter.add(
+  "*",
+  "/realtime/*",
+  Effect.andThen(authorize, Realtime.handler(options))
+).pipe(HttpRouter.provideRequest(FetchHttpClient.layer));
+```
+
+Map authorization failures to the appropriate HTTP response in your app.
+For a Web Request outside the router, use
+`Realtime.routeRealtimeRequest({ ...options, request })`. It returns an
+Effect yielding a Web Response. Upstream HTTP error statuses pass through
+as responses. Transport failures use the Effect error channel.
+
+## Client
+
+Import the client from `effect-cloudflare-webrtc/effect/client`.
 
 ## A first program
 
@@ -492,7 +529,6 @@ layer to export them.
 `RealtimeClient.layer(config)` needs only `RealtimeApi` and `PeerConnections`:
 
 ```ts
-import * as Layer from "effect/Layer";
 import {
   DevicePreferences,
   MediaDevices,

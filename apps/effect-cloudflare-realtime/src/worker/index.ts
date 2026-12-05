@@ -2,8 +2,8 @@ import { RoomId, RoomSummary, traceparentParam } from "#domain/Protocol"
 import { CloudflareCluster } from "@effect/platform-cloudflare"
 import { env, exports } from "cloudflare:workers"
 import { Effect, Layer, Schema } from "effect"
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
-import { routeRealtimeRequest } from "effect-cloudflare-webrtc/server"
+import { FetchHttpClient, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { Realtime } from "effect-cloudflare-webrtc/effect/server"
 import { initialize } from "./Application.ts"
 import { Room } from "./room/RoomEntity.ts"
 import { flushTraces, invocationContext, withTraceHeaders } from "./Tracing.ts"
@@ -60,24 +60,12 @@ const RoomSocketRoute = HttpRouter.add(
 // The browser's WebRTC negotiation with the Realtime SFU, signed with the
 // app's token on the way through. The browser also gets short-lived TURN
 // credentials here, so that restrictive networks can connect.
-const RealtimeRoute = HttpRouter.add(
-  "*",
-  "/realtime/*",
-  Effect.gen(function*() {
-    const request = yield* webRequest
-    const response = yield* Effect.promise(() =>
-      routeRealtimeRequest({
-        appId: env.SFU_APP_ID,
-        token: env.SFU_APP_TOKEN,
-        turnServerAppId: env.TURN_SERVER_APP_ID,
-        turnServerAppToken: env.TURN_SERVER_APP_TOKEN,
-        request,
-        lockSessionToInitiator: true
-      })
-    )
-    return HttpServerResponse.raw(response)
-  })
-)
+const RealtimeRoute = Realtime.layer({
+  appId: env.SFU_APP_ID,
+  token: env.SFU_APP_TOKEN,
+  turnServerAppId: env.TURN_SERVER_APP_ID,
+  turnServerAppToken: env.TURN_SERVER_APP_TOKEN
+}).pipe(HttpRouter.provideRequest(FetchHttpClient.layer))
 
 const App = Layer.mergeAll(RoomSummaryRoute, RoomSocketRoute, RealtimeRoute)
 

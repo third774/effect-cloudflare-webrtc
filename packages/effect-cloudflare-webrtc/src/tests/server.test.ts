@@ -1,3 +1,7 @@
+import * as Context from "effect/Context";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import { Realtime } from "../effect/server/index";
 import { describe, expect, it } from "vitest";
 
 import { sessionTokenHeader as clientSessionTokenHeader } from "../effect/client/RealtimeApi";
@@ -418,4 +422,32 @@ describe("routeRealtimeRequest", () => {
     }
     expect(upstream.requests).toHaveLength(before + requests.length);
   });
+});
+
+it("mounts the Effect proxy at a custom prefix and preserves upstream HTTP errors", async () => {
+  const upstream = makeUpstream(
+    () =>
+      new Response("busy", {
+        status: 429,
+        headers: { "retry-after": "5" }
+      })
+  );
+  const app = Realtime.layer({
+    appId: "app",
+    token: "token",
+    prefix: "/api/media"
+  }).pipe(HttpRouter.provideRequest(FetchHttpClient.layer));
+  const { handler, dispose } = HttpRouter.toWebHandler(app);
+  try {
+    const result = await handler(
+      post("/api/media/sessions/new"),
+      Context.make(FetchHttpClient.Fetch, upstream.fetch)
+    );
+    expect(result.status).toBe(429);
+    expect(result.headers.get("retry-after")).toBe("5");
+    expect(await result.text()).toBe("busy");
+    expect(upstream.requests[0]?.method).toBe("POST");
+  } finally {
+    await dispose();
+  }
 });
