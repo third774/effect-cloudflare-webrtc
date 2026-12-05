@@ -35,3 +35,5 @@ export const createCameraSource = sources.createCameraSource;
 export const createScreenShareSource = sources.createScreenShareSource;
 /** Plays pulled audio tracks in one `<audio>` element. */
 export const createAudioSink = sources.createAudioSink;
+
+export const createMediaSources = sources.createMediaSources;

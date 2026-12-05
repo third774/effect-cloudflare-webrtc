@@ -1,10 +1,17 @@
+import * as Deferred from "effect/Deferred";
+import type { TransformFailed } from "./Errors";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import { TrackSource } from "./TrackSource";
+import {
+  initialTrackModel,
+  makeTrackSource,
+  type SourceModel,
+  type TrackSource
+} from "./TrackSource";
 import { DevicePreferences } from "./DevicePreferences";
 import { blackVideoTrack, inaudibleAudioTrack } from "./FallbackTracks";
 import { MediaDevices, sameDeviceList } from "./MediaDevices";
@@ -21,16 +28,9 @@ import type { Subscribable } from "./Subscribable";
 import type { DeviceReference } from "./internal/devicePriority";
 
 export interface DeviceSourceOptions {
-  /** The broadcast is started at the start. Default: false. */
+  /** Whether to broadcast when acquired. Default: false. */
   readonly broadcasting?: boolean;
-  /**
-   * Keeps the device acquired while the broadcast is stopped. Default: true
-   * for the microphone (the unmute is immediate), false for the camera (the
-   * camera light goes off).
-   */
-  readonly keepSourceAlive?: boolean;
-  /** The source is enabled at the start. Default: true. */
-  readonly enabled?: boolean;
+
   readonly constraints?: Omit<MediaTrackConstraints, "deviceId" | "groupId">;
   readonly transforms?: ReadonlyArray<TrackTransform>;
   /**
@@ -40,7 +40,33 @@ export interface DeviceSourceOptions {
   readonly fallbackTrack?: Stream.Stream<MediaStreamTrack>;
 }
 
-export interface DeviceSource extends TrackSource<SourceError> {
+export interface DeviceSource extends Omit<
+  TrackSource<SourceError>,
+  | "enable"
+  | "disable"
+  | "toggleEnabled"
+  | "isEnabled"
+  | "startBroadcasting"
+  | "toggleBroadcasting"
+> {
+  /** Acquire this device if necessary and send its track. */
+  readonly startBroadcasting: Effect.Effect<
+    void,
+    SourceError | TransformFailed
+  >;
+  /** Turning on acquires if needed. Muting keeps the device acquired. */
+  readonly toggleBroadcasting: Effect.Effect<
+    void,
+    SourceError | TransformFailed
+  >;
+  /** Wait for capture without changing the broadcast preference. */
+  readonly acquire: Effect.Effect<void, SourceError | TransformFailed>;
+  /** Release capture and preserve the broadcast preference. */
+  readonly release: Effect.Effect<void>;
+  /** Waiting for the first usable track. */
+  readonly isAcquiring: Subscribable<boolean>;
+  /** Capture has produced a usable track, even if muted. */
+  readonly isAcquired: Subscribable<boolean>;
   readonly permissionState: Subscribable<SafePermissionState>;
   /** The devices of this kind. Use it for a device selector. */
   readonly availableDevices: Subscribable<ReadonlyArray<MediaDeviceInfo>>;
@@ -81,10 +107,12 @@ const makeDevice =
     readonly kind: "audioinput" | "videoinput";
     readonly permission: PermissionKind;
     readonly fallbackTrack: Stream.Stream<MediaStreamTrack>;
-    readonly keepSourceAlive: boolean;
   }) =>
   (
-    options: DeviceSourceOptions = {}
+    options: DeviceSourceOptions = {},
+    initial?: (
+      constraints: MediaStreamConstraints
+    ) => Effect.Effect<MediaStream> | undefined
   ): Effect.Effect<
     DeviceSource,
     never,
@@ -177,20 +205,124 @@ const makeDevice =
           setActiveDeviceId(Option.fromNullishOr(track.getSettings().deviceId))
         ),
         Stream.ensuring(setActiveDeviceId(Option.none())),
-        Stream.provideService(MediaDevices, media)
+        Stream.provideService(MediaDevices, {
+          ...media,
+          getUserMedia: (constraints) =>
+            Effect.suspend(() => {
+              const first = initial?.(constraints);
+              if (!first) return media.getUserMedia(constraints);
+              return Effect.flatMap(first, (stream) => {
+                return Effect.acquireRelease(
+                  Effect.sync(() => {
+                    const track = (
+                      kind === "audioinput"
+                        ? stream.getAudioTracks()
+                        : stream.getVideoTracks()
+                    )[0];
+                    if (!track) return new MediaStream();
+                    // Transfer ownership from the joint scope to this device scope.
+                    const single = new MediaStream([track]);
+                    stream.removeTrack(track);
+                    return single;
+                  }),
+                  (single) =>
+                    Effect.sync(() =>
+                      single.getTracks().forEach((track) => track.stop())
+                    )
+                );
+              });
+            })
+        })
       );
 
-      const broadcast = yield* TrackSource.make({
-        contentTrack,
-        fallbackTrack: options.fallbackTrack ?? defaults.fallbackTrack,
-        broadcasting: options.broadcasting,
-        keepSourceAlive: options.keepSourceAlive ?? defaults.keepSourceAlive,
-        enabled: options.enabled,
-        transforms: options.transforms
+      let pending:
+        | Deferred.Deferred<void, SourceError | TransformFailed>
+        | undefined;
+      yield* Effect.addFinalizer(() =>
+        pending ? Deferred.interrupt(pending) : Effect.void
+      );
+      const model = yield* SubscriptionRef.make<SourceModel>({
+        enabled: false,
+        tracks: [initialTrackModel(options)]
       });
+      const broadcast = yield* makeTrackSource(
+        {
+          contentTrack,
+          fallbackTrack: options.fallbackTrack ?? defaults.fallbackTrack,
 
+          explicit: {
+            ready: Effect.suspend(() =>
+              pending
+                ? Deferred.succeed(pending, undefined).pipe(Effect.asVoid)
+                : Effect.void
+            ),
+            failed: (error) =>
+              Effect.suspend(() => {
+                const waiter = pending;
+                pending = undefined;
+                return waiter
+                  ? Deferred.fail(waiter, error).pipe(Effect.asVoid)
+                  : Effect.void;
+              })
+          }
+        },
+        model,
+        0
+      );
+
+      const captureState = (ready: boolean): Subscribable<boolean> => {
+        const read = (state: SourceModel) =>
+          state.enabled &&
+          Option.isSome(state.tracks[0]?.content ?? Option.none()) === ready;
+        return {
+          get: Effect.map(SubscriptionRef.get(model), read),
+          changes: SubscriptionRef.changes(model).pipe(
+            Stream.map(read),
+            Stream.changesWith(identical)
+          )
+        };
+      };
+      const acquire = Effect.suspend(() => {
+        if (pending) return Deferred.await(pending);
+        const waiter = (pending = Deferred.makeUnsafe<
+          void,
+          SourceError | TransformFailed
+        >());
+        return broadcast.enable.pipe(Effect.andThen(Deferred.await(waiter)));
+      });
+      const startBroadcasting = Effect.andThen(
+        broadcast.startBroadcasting,
+        acquire
+      );
+      // A stopped source may retain its broadcast preference. A running
+      // source can be unmuted even when nobody subscribes to its output.
+      const toggleBroadcasting = Effect.flatMap(
+        SubscriptionRef.get(model),
+        (current) =>
+          current.enabled && current.tracks[0]?.shouldBroadcast
+            ? broadcast.stopBroadcasting
+            : startBroadcasting
+      );
       return {
-        ...broadcast,
+        broadcastTrack: broadcast.broadcastTrack,
+        localMonitorTrack: broadcast.localMonitorTrack,
+        isBroadcasting: broadcast.isBroadcasting,
+        startBroadcasting,
+        stopBroadcasting: broadcast.stopBroadcasting,
+        toggleBroadcasting,
+        errors: broadcast.errors,
+        addTransform: broadcast.addTransform,
+        isAcquired: captureState(true),
+        isAcquiring: captureState(false),
+        acquire,
+        release: Effect.suspend(() => {
+          const waiter = pending;
+          pending = undefined;
+          return broadcast.disable.pipe(
+            Effect.andThen(waiter ? Deferred.interrupt(waiter) : Effect.void),
+            Effect.asVoid
+          );
+        }),
         permissionState: derived((current) => current.permission),
         availableDevices: {
           get: Effect.map(SubscriptionRef.get(state), (current) =>
@@ -213,22 +345,117 @@ const makeDevice =
       };
     });
 
-/** The microphone: device selection, resilient acquisition, mute. */
+const makeMicrophone = makeDevice({
+  kind: "audioinput",
+  permission: "microphone",
+  fallbackTrack: inaudibleAudioTrack
+});
+const makeCamera = makeDevice({
+  kind: "videoinput",
+  permission: "camera",
+  fallbackTrack: blackVideoTrack
+});
 export const MicrophoneSource = {
-  make: makeDevice({
-    kind: "audioinput",
-    permission: "microphone",
-    fallbackTrack: inaudibleAudioTrack,
-    keepSourceAlive: true
-  })
+  make: (options?: DeviceSourceOptions) => makeMicrophone(options)
+};
+export const CameraSource = {
+  make: (options?: DeviceSourceOptions) => makeCamera(options)
 };
 
-/** The camera: device selection, resilient acquisition, video on and off. */
-export const CameraSource = {
-  make: makeDevice({
-    kind: "videoinput",
-    permission: "camera",
-    fallbackTrack: blackVideoTrack,
-    keepSourceAlive: false
-  })
+// Each resilient source supplies its own selected device and constraints.
+// Only the first acquisition participates. Recovery remains independent.
+const jointRequest = () => {
+  const audio = Deferred.makeUnsafe<MediaStreamConstraints>();
+  const video = Deferred.makeUnsafe<MediaStreamConstraints>();
+  const result = Deferred.makeUnsafe<MediaStream>();
+  const request =
+    (slot: typeof audio) => (constraints: MediaStreamConstraints) =>
+      Effect.andThen(
+        Deferred.succeed(slot, constraints),
+        Deferred.await(result)
+      );
+  return {
+    audio: request(audio),
+    video: request(video),
+    capture: Effect.gen(function* () {
+      const devices = yield* MediaDevices;
+      const stream = yield* devices.getUserMedia({
+        ...(yield* Deferred.await(audio)),
+        ...(yield* Deferred.await(video))
+      });
+      yield* Deferred.succeed(result, stream);
+    })
+  };
+};
+/** Acquire both idle devices in one request or control either device independently. */
+export const MediaSources = {
+  make: (
+    options: {
+      microphone?: DeviceSourceOptions;
+      camera?: DeviceSourceOptions;
+    } = {}
+  ) =>
+    Effect.gen(function* () {
+      const devices = yield* MediaDevices;
+      let audio: ReturnType<typeof jointRequest>["audio"] | undefined;
+      let video: typeof audio;
+      const microphone = yield* makeMicrophone(options.microphone, (c) => {
+        const request = audio;
+        audio = undefined;
+        return request?.(c);
+      });
+      const camera = yield* makeCamera(options.camera, (c) => {
+        const request = video;
+        video = undefined;
+        return request?.(c);
+      });
+      const release = Effect.andThen(microphone.release, camera.release);
+      const acquireBoth = Effect.scoped(
+        Effect.gen(function* () {
+          if (
+            (yield* microphone.isAcquiring.get) ||
+            (yield* camera.isAcquiring.get) ||
+            (yield* microphone.isAcquired.get) ||
+            (yield* camera.isAcquired.get)
+          ) {
+            yield* microphone.acquire;
+            yield* camera.acquire;
+            return;
+          }
+          const joint = jointRequest();
+          audio = joint.audio;
+          video = joint.video;
+          yield* Effect.all(
+            [
+              microphone.acquire,
+              camera.acquire,
+              joint.capture.pipe(Effect.provideService(MediaDevices, devices))
+            ],
+            { concurrency: "unbounded", discard: true }
+          ).pipe(
+            Effect.onExit((exit) => {
+              audio = video = undefined;
+              return exit._tag === "Failure" ? release : Effect.void;
+            })
+          );
+        })
+      );
+      let running:
+        | Deferred.Deferred<void, SourceError | TransformFailed>
+        | undefined;
+      const acquire = Effect.suspend(() => {
+        if (running) return Deferred.await(running);
+        const waiter = (running = Deferred.makeUnsafe<
+          void,
+          SourceError | TransformFailed
+        >());
+        return acquireBoth.pipe(
+          Effect.onExit((exit) => {
+            running = undefined;
+            return Deferred.done(waiter, exit);
+          })
+        );
+      });
+      return { microphone, camera, acquire, release };
+    })
 };

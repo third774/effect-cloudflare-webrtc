@@ -58,6 +58,10 @@ export interface TrackSource<E = never> {
 }
 
 export interface TrackSourceOptions<E, R> {
+  readonly explicit?: {
+    readonly ready: Effect.Effect<void>;
+    readonly failed: (error: E | TransformFailed) => Effect.Effect<void>;
+  };
   /** The source of the content. It is run only while it is necessary. */
   readonly contentTrack: Stream.Stream<MediaStreamTrack, E, R>;
   /** The track that is sent while there is no content. */
@@ -170,15 +174,21 @@ export const makeTrackSource = <E, R>(
       shouldBroadcast: false
     }));
     // The broadcast of each track of the source stops with the source.
-    const disable = SubscriptionRef.update(state, disabled);
-    const startBroadcasting = updateSource((_, current) => [
-      true,
+    const disable = SubscriptionRef.update(
+      state,
+      options.explicit
+        ? (current) => ({ ...current, enabled: false })
+        : disabled
+    );
+    const startBroadcasting = updateSource((enabled, current) => [
+      options.explicit ? enabled : true,
       { ...current, shouldBroadcast: true }
     ]);
 
     const contentWanted = (isEnabled: boolean, current: Model) =>
       isEnabled &&
-      (current.monitorConsumers > 0 ||
+      (options.explicit !== undefined ||
+        current.monitorConsumers > 0 ||
         (current.broadcastConsumers > 0 &&
           (current.shouldBroadcast || retain)));
     const fallbackWanted = (isEnabled: boolean, current: Model) =>
@@ -189,6 +199,7 @@ export const makeTrackSource = <E, R>(
       // Disabling the source interrupts the fiber that runs this effect.
       PubSub.publish(errors, error).pipe(
         Effect.andThen(disable),
+        Effect.andThen(options.explicit?.failed(error) ?? Effect.void),
         Effect.uninterruptible
       );
 
@@ -215,6 +226,7 @@ export const makeTrackSource = <E, R>(
                 ...current,
                 content: Option.some(transformed)
               }));
+              yield* options.explicit?.ready ?? Effect.void;
               return yield* Effect.never;
             }).pipe(Effect.scoped, Effect.catch(sourceFailed))
           )
@@ -309,7 +321,10 @@ export const makeTrackSource = <E, R>(
       toggleBroadcasting: updateSource((isEnabled, current) =>
         current.shouldBroadcast
           ? [isEnabled, { ...current, shouldBroadcast: false }]
-          : [true, { ...current, shouldBroadcast: true }]
+          : [
+              options.explicit ? isEnabled : true,
+              { ...current, shouldBroadcast: true }
+            ]
       ),
       errors: Stream.fromPubSub(errors),
       addTransform: (transform) =>

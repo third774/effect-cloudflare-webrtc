@@ -48,7 +48,7 @@ describe("MicrophoneSource and CameraSource", () => {
         const mic = yield* MicrophoneSource.make({ fallbackTrack });
         const tracks = yield* collect(mic.broadcastTrack);
         yield* eventually(() => tracks.length === 1);
-        // BC-09: the microphone is acquired before the broadcast starts.
+        yield* mic.acquire;
         yield* eventually(() => media.userMediaCalls.length === 1);
         expect(labels(tracks)).toEqual(["fallback"]);
         yield* mic.startBroadcasting;
@@ -60,23 +60,21 @@ describe("MicrophoneSource and CameraSource", () => {
     }
   );
 
-  it.effect(
-    "MC-01 BC-09 the camera is acquired only while it broadcasts",
-    () => {
-      const { media, fallbackTrack, layer } = setup();
-      return Effect.gen(function* () {
-        const camera = yield* CameraSource.make({ fallbackTrack });
-        const tracks = yield* collect(camera.broadcastTrack);
-        yield* advance(5);
-        expect(media.userMediaCalls).toHaveLength(0);
-        yield* camera.startBroadcasting;
-        yield* eventually(() => tracks.length === 2);
-        expect(labels(tracks)).toEqual(["fallback", "Camera"]);
-        yield* camera.stopBroadcasting;
-        yield* eventually(() => media.liveTracks().length === 0);
-      }).pipe(Effect.provide(layer));
-    }
-  );
+  it.effect("MC-01 BC-09 starting a broadcast acquires the camera", () => {
+    const { media, fallbackTrack, layer } = setup();
+    return Effect.gen(function* () {
+      const camera = yield* CameraSource.make({ fallbackTrack });
+      const tracks = yield* collect(camera.broadcastTrack);
+      yield* advance(5);
+      expect(media.userMediaCalls).toHaveLength(0);
+      yield* camera.startBroadcasting;
+      expect(media.userMediaCalls).toHaveLength(1);
+      yield* eventually(() => tracks.length === 2);
+      expect(labels(tracks)).toEqual(["fallback", "Camera"]);
+      yield* camera.release;
+      yield* eventually(() => media.liveTracks().length === 0);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect(
     "MC-01 DEV-04 the device list and the permission state of the kind are given",
@@ -112,6 +110,7 @@ describe("MicrophoneSource and CameraSource", () => {
         });
         const failures = yield* collect(mic.deviceFailures);
         const tracks = yield* collect(mic.broadcastTrack);
+        yield* Effect.forkScoped(mic.acquire);
         yield* eventually(() => tracks.at(-1)?.label === "Headset");
         yield* advance(100);
         expect(labels(failures)).toEqual(["Built-in"]);
@@ -131,8 +130,7 @@ describe("MicrophoneSource and CameraSource", () => {
       media.fail(builtIn, "NotReadableError");
       return Effect.gen(function* () {
         const mic = yield* MicrophoneSource.make({
-          fallbackTrack,
-          enabled: false
+          fallbackTrack
         });
         const tracks = yield* collect(mic.broadcastTrack);
         expect(yield* mic.activeDevice.get).toBeUndefined();
@@ -143,7 +141,7 @@ describe("MicrophoneSource and CameraSource", () => {
         yield* eventually(() => tracks.at(-1)?.label === "Headset");
         expect(yield* mic.activeDevice.get).toBe(headset);
         // BUG-26: the value is reset when the track is released.
-        yield* mic.disable;
+        yield* mic.release;
         yield* eventuallyEffect(
           Effect.map(mic.activeDevice.get, (device) => device === builtIn)
         );
@@ -165,6 +163,7 @@ describe("MicrophoneSource and CameraSource", () => {
           broadcasting: true
         });
         const tracks = yield* collect(mic.broadcastTrack);
+        yield* Effect.forkScoped(mic.acquire);
         yield* eventually(() => tracks.at(-1)?.label === "Built-in");
         yield* mic.setPreferredDevice(headset);
         yield* eventually(() => tracks.at(-1)?.label === "Headset");
@@ -172,6 +171,7 @@ describe("MicrophoneSource and CameraSource", () => {
         expect(yield* mic.activeDevice.get).toBe(headset);
         // A second microphone starts with the preferred device.
         const second = yield* MicrophoneSource.make({ fallbackTrack });
+        yield* second.acquire;
         const monitor = yield* collect(second.localMonitorTrack);
         yield* eventually(() => monitor.length === 1);
         expect(labels(monitor)).toEqual(["Headset"]);
@@ -192,6 +192,7 @@ describe("MicrophoneSource and CameraSource", () => {
           broadcasting: true
         });
         const tracks = yield* collect(mic.broadcastTrack);
+        yield* Effect.forkScoped(mic.acquire);
         yield* eventually(() => tracks.at(-1)?.label === "Built-in");
         media.setDevices([camera, builtIn, headset]);
         yield* eventually(() => tracks.at(-1)?.label === "Headset");
@@ -213,6 +214,7 @@ describe("MicrophoneSource and CameraSource", () => {
           broadcasting: true
         });
         const tracks = yield* collect(mic.broadcastTrack);
+        yield* Effect.forkScoped(mic.acquire);
         yield* eventually(() => tracks.at(-1)?.label === "Headset");
         media.setDevices([
           camera,
@@ -243,6 +245,7 @@ describe("MicrophoneSource and CameraSource", () => {
           broadcasting: true
         });
         const tracks = yield* collect(mic.broadcastTrack);
+        yield* Effect.forkScoped(mic.acquire);
         yield* eventually(() => media.userMediaCalls.length === 1);
         media.setDevices([headset]);
         media.release();
@@ -271,6 +274,7 @@ describe("MicrophoneSource and CameraSource", () => {
           broadcasting: true
         });
         const tracks = yield* collect(mic.broadcastTrack);
+        yield* Effect.forkScoped(mic.acquire);
         yield* eventually(() => media.userMediaCalls.length === 1);
         // The user gives the permission. The browser then shows the devices.
         media.setDevices([builtIn, headset]);
@@ -306,6 +310,7 @@ describe("MicrophoneSource and CameraSource", () => {
         ]
       });
       const tracks = yield* collect(mic.broadcastTrack);
+      yield* Effect.forkScoped(mic.acquire);
       yield* eventually(() => tracks.at(-1)?.label === "gain(Built-in)");
     }).pipe(Effect.provide(layer));
   });
@@ -322,12 +327,13 @@ describe("MicrophoneSource and CameraSource", () => {
         });
         const errors = yield* collect(mic.errors);
         const tracks = yield* collect(mic.broadcastTrack);
+        yield* Effect.flip(mic.acquire);
         yield* eventually(() => errors.length === 1);
         expect(errors[0]).toMatchObject({
           _tag: "MediaAccessError",
           errorName: "NotAllowedError"
         });
-        expect(yield* mic.isEnabled.get).toBe(false);
+        expect(yield* mic.isAcquired.get).toBe(false);
         expect(labels(tracks)).toEqual(["fallback"]);
       }).pipe(Effect.provide(layer));
     }
