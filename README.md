@@ -1,31 +1,34 @@
 # effect-cloudflare-webrtc
 
-`effect-cloudflare-webrtc` pushes and pulls audio and video tracks with the
-[Cloudflare Realtime SFU](https://developers.cloudflare.com/realtime/sfu/).
-It does the WebRTC negotiation, the reconnects, the device selection with fallbacks, and
-the mute behavior. It is inspired by
-[`partytracks`](https://github.com/cloudflare/partykit/tree/main/packages/partytracks).
+`effect-cloudflare-webrtc` lets browsers send and receive audio and video
+through the [Cloudflare Realtime SFU](https://developers.cloudflare.com/realtime/sfu/).
+It handles WebRTC negotiation, reconnects, device selection with fallbacks, and muting.
 
-This guide uses the plain client API, which works in each application. For
-an application that is built with [Effect](https://effect.website), use the
-[Effect API](#effect-api) instead.
+**Your app decides who sees and hears whom.** You can build a room, a
+one-to-one call, or a broadcast. The library works with individual tracks,
+so you can pull someone's microphone without pulling their camera.
 
-| Entry point                              | For                                                            |
-| ---------------------------------------- | -------------------------------------------------------------- |
-| `effect-cloudflare-webrtc/client`        | The plain client API, for applications that do not use Effect. |
-| `effect-cloudflare-webrtc/react`         | React hooks for the plain client API.                          |
-| `effect-cloudflare-webrtc/server`        | The route that adds the SFU app token.                         |
-| `effect-cloudflare-webrtc/effect/client` | The Effect API, for applications that are built with Effect.   |
+Suppose Alice shares her camera with Bob. To push or pull a track, each
+browser sends setup requests through your server.
 
-An application has two parts:
+**Either browser → your server → Cloudflare Realtime API**
 
-1. A server route, for example in a Cloudflare Worker, that sends the
-   requests of the browser to the Realtime API with the SFU app token.
-2. The client in the browser, which pushes the local tracks and pulls the
-   tracks of the other users.
+On your server, [`routeRealtimeRequest`](#server) adds the SFU app token
+and forwards each request. The token stays on the server.
 
-The library does not send the track metadata from one user to another. Use
-your own channel for this, for example a WebSocket or a Durable Object.
+The video and the information Bob needs to find it take separate paths.
+
+```mermaid
+flowchart LR
+    A["Alice's browser"] -->|Video| S["Cloudflare Realtime SFU"]
+    S -->|Video| B["Bob's browser"]
+    A -.->|Track metadata| D["Your app"]
+    D -.->|Track metadata| B
+```
+
+Alice sends her video to the SFU once, even if many people watch. Your app
+passes the track metadata to Bob, for example over a WebSocket. Bob uses
+that metadata to pull the video from the SFU.
 
 ## Install
 
@@ -50,10 +53,17 @@ npm install ./effect-cloudflare-webrtc-0.0.0.tgz effect
 
 ## Create the SFU app and the TURN key
 
-The server route needs a Realtime SFU app. A TURN key is optional, but
-without it, users behind strict firewalls cannot connect. Create both with
-the [Cloudflare CLI](https://developers.cloudflare.com/cf/) (`cf`). Do not
-use Wrangler or the dashboard.
+The server route needs a Realtime SFU app. A TURN key is optional, but we
+recommend setting one up. When a firewall blocks a browser's direct
+connection to the SFU, a TURN server can relay the media so the user can
+still join the call.
+
+[Cloudflare bills SFU and TURN usage together](https://developers.cloudflare.com/realtime/sfu/pricing/).
+When Cloudflare TURN relays traffic for the Cloudflare SFU, you pay for
+that traffic only once.
+
+Create both with the [Cloudflare CLI](https://developers.cloudflare.com/cf/)
+(`cf`). Do not use Wrangler or the dashboard.
 
 ```sh
 npm install --global cf
@@ -85,11 +95,31 @@ cut -d= -f1 .dev.vars   # shows only the names
 - A coding agent finds other `cf` commands with `cf cli search "<task>"`.
   See [Use cf with coding agents](https://developers.cloudflare.com/cf/agents/).
 
+## Package entry points
+
+The examples use the plain client API. If your app uses Effect, see the
+[Effect API](#effect-api).
+
+| Entry point                              | For                                                            |
+| ---------------------------------------- | -------------------------------------------------------------- |
+| `effect-cloudflare-webrtc/client`        | The plain client API, for applications that do not use Effect. |
+| `effect-cloudflare-webrtc/react`         | React hooks for the plain client API.                          |
+| `effect-cloudflare-webrtc/server`        | The route that adds the SFU app token.                         |
+| `effect-cloudflare-webrtc/effect/client` | The Effect API, for applications that are built with Effect.   |
+
 ## Server
 
 The browser must not have the SFU app token. The client sends each request
-to a route of your server, and the route adds the token. In a Cloudflare
-Worker:
+to a route on your server, which adds the token.
+
+> [!IMPORTANT]
+> **Your app controls access to this route.** Before calling
+> `routeRealtimeRequest`, check who is making the request and whether
+> they may perform the requested action. The default session lock protects
+> existing sessions, but anyone who can reach an unguarded route can create
+> a session or request TURN credentials if you configured TURN.
+
+This Cloudflare Worker example shows where to add those checks.
 
 ```ts
 import { routeRealtimeRequest } from "effect-cloudflare-webrtc/server";
@@ -105,6 +135,8 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/realtime/")) {
+      // Apply your app's access rules here. Reject unauthorized requests
+      // before passing them to routeRealtimeRequest.
       return routeRealtimeRequest({
         appId: env.SFU_APP_ID,
         token: env.SFU_APP_TOKEN,
@@ -123,8 +155,8 @@ so it works in each framework, for example
 `app.all("/realtime/*", (c) => routeRealtimeRequest({ ..., request: c.req.raw }))`
 in Hono. The route must accept all methods.
 
-- Only the browser that made a session can change it
-  (`lockSessionToInitiator`, on by default). The response of `sessions/new`
+- By default, changing a session requires its session token
+  (`lockSessionToInitiator`). The response of `sessions/new`
   has a `sessionToken`, and the client sends it in the
   `X-RealtimeClient-Session-Token` header. There is no cookie.
 - Only `Content-Type` and `Accept` go to the Realtime API. Add more with
@@ -340,6 +372,9 @@ microphone, the camera, the screen share, the audio sink, the statistics,
 the typed errors, and how to replace the services in tests.
 
 ## This repository
+
+This library is inspired by
+[`partytracks`](https://github.com/cloudflare/partykit/tree/main/packages/partytracks).
 
 | Folder                                                                     | What it is                                                                                                                                                              |
 | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
