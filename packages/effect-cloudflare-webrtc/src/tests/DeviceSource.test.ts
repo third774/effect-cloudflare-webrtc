@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { DevicePreferences } from "../effect/client/DevicePreferences";
 import { CameraSource, MicrophoneSource } from "../effect/client/DeviceSource";
@@ -140,11 +141,14 @@ describe("MicrophoneSource and CameraSource", () => {
         yield* mic.startBroadcasting;
         yield* eventually(() => tracks.at(-1)?.label === "Headset");
         expect(yield* mic.activeDevice.get).toBe(headset);
-        // BUG-26: the value is reset when the track is released.
+        // Release stops capture. The last working input is next in priority.
         yield* mic.release;
-        yield* eventuallyEffect(
-          Effect.map(mic.activeDevice.get, (device) => device === builtIn)
-        );
+        expect(yield* mic.isAcquired.get).toBe(false);
+        expect(yield* mic.activeDevice.get).toBe(headset);
+        yield* mic.acquire;
+        expect(media.userMediaCalls).toHaveLength(3);
+        expect(yield* mic.activeDevice.get).toBe(headset);
+        yield* mic.release;
         media.setDevices([]);
         yield* eventuallyEffect(
           Effect.map(mic.activeDevice.get, (device) => device === undefined)
@@ -201,6 +205,31 @@ describe("MicrophoneSource and CameraSource", () => {
     }
   );
 
+  it.effect(
+    "expiry waits for the next acquisition before restoring the preferred device",
+    () =>
+      Effect.gen(function* () {
+        const { builtIn, headset, fallbackTrack, layer } = setup();
+        yield* Effect.gen(function* () {
+          const prefs = yield* DevicePreferences;
+          yield* prefs.setPreferred(builtIn);
+          yield* prefs.deprioritize(builtIn);
+          const mic = yield* MicrophoneSource.make({
+            fallbackTrack,
+            broadcasting: true
+          });
+          yield* mic.acquire;
+          expect(yield* mic.activeDevice.get).toBe(headset);
+          yield* TestClock.adjust("61 seconds");
+          expect(yield* mic.activeDevice.get).toBe(headset);
+          yield* mic.release;
+          yield* mic.acquire;
+          expect(yield* mic.activeDevice.get).toBe(builtIn);
+          yield* TestClock.adjust("61 seconds");
+          expect(yield* prefs.deprioritized("audioinput").get).toEqual([]);
+        }).pipe(Effect.provide(layer));
+      })
+  );
   it.effect(
     "BUG-47 a device list change does not go back to a failed preferred device",
     () => {
@@ -261,13 +290,14 @@ describe("MicrophoneSource and CameraSource", () => {
   );
 
   it.effect(
-    "PREF-09 BUG-28 the device that the user selects in the browser becomes the preferred device, with no second request",
+    "PREF-09 BUG-28 the browser choice stays active without replacing an explicit preference",
     () => {
       const { media, builtIn, headset, fallbackTrack, layer } = setup();
       media.devices = [{ ...makeDevice("audioinput", "", ""), groupId: "" }];
       media.unconstrainedChoice = headset;
       return Effect.gen(function* () {
         const preferences = yield* DevicePreferences;
+        yield* preferences.setPreferred(makeDevice("audioinput", "Offline"));
         media.hold();
         const mic = yield* MicrophoneSource.make({
           fallbackTrack,
@@ -283,7 +313,7 @@ describe("MicrophoneSource and CameraSource", () => {
         yield* eventually(() => tracks.at(-1)?.label === "Headset");
         yield* advance(200);
         expect((yield* preferences.preferred("audioinput").get)?.label).toBe(
-          "Headset"
+          "Offline"
         );
         expect(media.userMediaCalls).toHaveLength(1);
         expect(labels(tracks)).toEqual(["fallback", "Headset"]);

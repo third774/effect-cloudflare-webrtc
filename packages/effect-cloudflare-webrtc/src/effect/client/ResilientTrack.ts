@@ -23,10 +23,12 @@ export interface ResilientTrackOptions {
    * tried until one gives a healthy track.
    */
   readonly constraints?: Omit<MediaTrackConstraints, "deviceId" | "groupId">;
+  readonly priorityReason?: (device: MediaDeviceInfo) => Effect.Effect<string>;
+  readonly onStableDevice?: (device: MediaDeviceInfo) => Effect.Effect<void>;
   /** Called for each device that gives a track that is not healthy. */
   readonly onDeviceFailure?: (device: MediaDeviceInfo) => Effect.Effect<void>;
   /**
-   * Called with the device that the user selected in the browser, when the
+   * Called with the device that the browser selected, when the
    * request had no device. This occurs before the permission is given.
    */
   readonly onUnconstrainedDeviceSelection?: (
@@ -146,6 +148,11 @@ export const resilientTrack = (
         usedList: ReadonlyArray<MediaDeviceInfo>
       ): Effect.Effect<AttemptResult, SourceError> =>
         Effect.gen(function* () {
+          if (options.priorityReason)
+            yield* Effect.annotateCurrentSpan(
+              "device.priority.reason",
+              yield* options.priorityReason(device)
+            );
           yield* Effect.logDebug(`Requesting the device "${device.label}"`);
           const capture = media.getUserMedia(request(device)).pipe(
             Effect.map(Option.some),
@@ -218,6 +225,17 @@ export const resilientTrack = (
           yield* listen("ended", "next");
           yield* listen("mute", "again");
           yield* Queue.offer(queue, track);
+          if (options.onStableDevice) {
+            const stable = options.onStableDevice;
+            yield* Effect.sleep("1 minute").pipe(
+              Effect.andThen(
+                Effect.suspend(() =>
+                  trackIsHealthy(track) ? stable(device) : Effect.void
+                )
+              ),
+              Effect.forkScoped
+            );
+          }
           const startedAt = yield* Clock.currentTimeMillis;
 
           const activeDeviceId =

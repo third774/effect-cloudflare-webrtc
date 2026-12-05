@@ -55,26 +55,39 @@ const command = (tabs: 1 | 2): fc.Arbitrary<Command> =>
 
 interface KindModel {
   preferred: DeviceReference | undefined;
+  choices: readonly DeviceReference[];
   deprioritized: DeviceReference[];
 }
 
 const same = (a: DeviceReference, b: DeviceReference) =>
-  a.kind === b.kind && a.label === b.label;
+  a.kind === b.kind && a.deviceId === b.deviceId;
 
 /** What the documentation of `DevicePreferences` says. */
 function model(commands: ReadonlyArray<Command>) {
   const state = new Map<MediaDeviceKind, KindModel>(
-    kinds.map((kind) => [kind, { preferred: undefined, deprioritized: [] }])
+    kinds.map((kind) => [
+      kind,
+      { preferred: undefined, choices: [], deprioritized: [] }
+    ])
   );
   for (const { action, device } of commands) {
     const entry = state.get(device.kind);
-    if (entry === undefined) continue;
-    const reference = { kind: device.kind, label: device.label };
+    if (!device.label || entry === undefined) continue;
+    const reference = {
+      kind: device.kind,
+      label: device.label,
+      deviceId: device.deviceId
+    };
     entry.deprioritized = entry.deprioritized.filter(
       (item) => !same(item, reference)
     );
-    if (action === "setPreferred") entry.preferred = reference;
-    else entry.deprioritized.push(reference);
+    if (action === "setPreferred") {
+      entry.preferred = reference;
+      entry.choices = [
+        reference,
+        ...entry.choices.filter((item) => !same(item, reference))
+      ];
+    } else entry.deprioritized.push(reference);
   }
   return state;
 }
@@ -84,8 +97,15 @@ const read = Effect.gen(function* () {
   const result = new Map<MediaDeviceKind, KindModel>();
   for (const kind of kinds) {
     result.set(kind, {
+      choices: (yield* preferences.ranking(kind).get).choices,
       preferred: yield* preferences.preferred(kind).get,
-      deprioritized: [...(yield* preferences.deprioritized(kind).get)]
+      deprioritized: (yield* preferences.deprioritized(kind).get).map(
+        ({ kind, label, deviceId }) => ({
+          kind,
+          label,
+          ...(deviceId ? { deviceId } : {})
+        })
+      )
     });
   }
   return result;

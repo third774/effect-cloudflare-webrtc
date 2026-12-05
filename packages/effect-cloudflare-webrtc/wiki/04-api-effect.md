@@ -148,7 +148,7 @@ flowchart TD
 | `RealtimeApi`       | Typed requests to the proxy route with `HttpClient` (Q-17). Decodes each response with `Schema`. Keeps the session token and sends it in a header (Q-16a). Records the API history. | `RealtimeApi.layer(config)`, needs `HttpClient`       |
 | `PeerConnections`   | Makes an `RTCPeerConnection` in a `Scope`.                                                                                                                                          | `PeerConnections.layerBrowser`                        |
 | `MediaDevices`      | `enumerateDevices`, device changes, `getUserMedia`, `getDisplayMedia`, permissions.                                                                                                 | `MediaDevices.layerBrowser`                           |
-| `DevicePreferences` | Preferred and deprioritized devices (section 9 of 01).                                                                                                                              | `DevicePreferences.layerLocalStorage`, `.layerMemory` |
+| `DevicePreferences` | [Ordered choices and temporary failure penalties](../docs/effect-api.md#how-the-source-chooses-an-input).                                                                           | `DevicePreferences.layerLocalStorage`, `.layerMemory` |
 
 One layer gives all defaults, with the fetch `HttpClient`:
 
