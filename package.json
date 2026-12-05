@@ -3,6 +3,8 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
+		"changeset": "changeset",
+		"version-packages": "changeset version && pnpm install --lockfile-only --no-frozen-lockfile",
 		"build": "pnpm --recursive run build",
 		"build:packages": "pnpm --filter \"./packages/*\" run build",
 		"setup:realtime": "pnpm --filter effect-cloudflare-realtime run setup:realtime",
@@ -11,5 +13,8 @@
 		"deploy": "pnpm build && pnpm --filter effect-cloudflare-realtime run deploy",
 		"typecheck": "pnpm build:packages && pnpm --recursive run typecheck",
 		"test": "pnpm --recursive run test"
+	},
+	"devDependencies": {
+		"@changesets/cli": "^3.1.0"
 	}
 }

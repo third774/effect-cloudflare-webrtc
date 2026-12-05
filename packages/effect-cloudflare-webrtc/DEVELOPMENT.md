@@ -30,3 +30,25 @@ Git ignores it. Run `pnpm setup:realtime` in the repository root to write
 it. The script creates an SFU app with the Cloudflare CLI, or uses the one
 in the app's `.dev.vars`, and never shows the secret. See
 [Set up the SFU app and the TURN key](../../apps/effect-cloudflare-realtime/README.md#set-up-the-sfu-app-and-the-turn-key).
+
+## Publish to npm
+
+In the npm settings for `effect-cloudflare-webrtc`, add a
+[trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions.
+Use owner `third774`, repository `effect-cloudflare-webrtc`, and workflow
+filename `publish.yml`. Leave the environment blank and allow publishing.
+If the package does not exist yet, complete npm's initial package setup
+before configuring trust. No npm token is needed in GitHub.
+
+In GitHub Settings → Actions → General, allow GitHub Actions to create
+pull requests. The version workflow uses the built-in GitHub token.
+
+1. For a library change, run `pnpm changeset` at the repository root.
+   Choose the version bump and describe the change for users. Commit the
+   generated Markdown file with the change. Skip this for app-only changes.
+2. On pushes to `main`, Changesets opens or updates a version pull request
+   with the accumulated version bump and changelog. Merge it when ready.
+3. Publish a stable GitHub release at the merged commit with a matching
+   tag such as `v1.2.3` for version `1.2.3`. A tag push alone does nothing.
+   The publish workflow checks the tag, builds the library during
+   typechecking, runs unit tests and publishes to npm as `latest`.
