@@ -6,7 +6,7 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import { Realtime } from "../effect/client/Realtime";
+import { RealtimeClient } from "../effect/client/RealtimeClient";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
 import {
   advance,
@@ -38,7 +38,7 @@ describe("Negotiation", () => {
   it.effect("NEG-02 pushes that are made together go into one request", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pushes = yield* Effect.forEach(
         ["mic", "camera", "screen"],
         (trackName) => realtime.push(Stream.make(audio()), { trackName })
@@ -68,7 +68,7 @@ describe("Negotiation", () => {
   it.effect("NEG-02 pulls that are made together go into one request", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pulls = yield* Effect.forEach(["a", "b", "c"], (trackName) =>
         realtime.pull(remote(trackName))
       );
@@ -85,7 +85,7 @@ describe("Negotiation", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulls = yield* Effect.forEach(
           Array.from({ length: 40 }, (_, i) => `track-${i}`),
           (trackName) => realtime.pull(remote(trackName))
@@ -101,7 +101,7 @@ describe("Negotiation", () => {
   it.effect("NEG-03 maxBatchSize sets the maximum", () => {
     const env = makeTestEnvironment({ maxBatchSize: 2 });
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pulls = yield* Effect.forEach(["a", "b", "c"], (trackName) =>
         realtime.pull(remote(trackName))
       );
@@ -115,7 +115,7 @@ describe("Negotiation", () => {
   it.effect("NEG-01 the exchanges of a session run one at a time", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pushed = yield* realtime.push(Stream.make(audio()));
       const pulled = yield* realtime.pull(remote("camera"));
       yield* waitForTag(pushed.state.get, "Published");
@@ -144,7 +144,7 @@ describe("Negotiation", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
       env.sfu.trackErrors.set("bad", { errorCode: "invalid_params" });
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const bad = yield* realtime.push(Stream.make(audio()), {
         trackName: "bad"
       });
@@ -163,7 +163,7 @@ describe("Negotiation", () => {
         status: 400,
         body: { errorCode: "invalid_params" }
       });
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const a = yield* realtime.pull(remote("a"));
       const b = yield* realtime.pull(remote("b"));
       const failedA = yield* waitForTag(a.state.get, "Failed");
@@ -178,7 +178,7 @@ describe("Negotiation", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
         const pushes = yield* Effect.forEach(["a", "b", "c"], (trackName) =>
           realtime.push(Stream.make(audio()), { trackName })
@@ -217,7 +217,7 @@ describe("Negotiation", () => {
         env.peerConnections.configure = (pc) => {
           pc.autoConnect = false;
         };
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
         const pushed = yield* realtime
           .push(Stream.make(audio()))
@@ -235,7 +235,7 @@ describe("Negotiation", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
       env.sfu.respondAlways("/sessions/new", "network-error");
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const scope = yield* Scope.make();
       env.sfu.reset();
       const pushed = yield* realtime
@@ -254,7 +254,7 @@ describe("Negotiation", () => {
   it.effect("BUG-22 a close that the SFU refuses is tried again", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const scope = yield* Scope.make();
       const pushed = yield* realtime
         .push(Stream.make(audio()))
@@ -281,7 +281,7 @@ describe("Negotiation", () => {
   it.effect("BUG-22 Q-24 a close with no response replaces the session", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const scope = yield* Scope.make();
       const closing = yield* realtime
         .push(Stream.make(audio()))
@@ -302,7 +302,7 @@ describe("Negotiation", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const closing = yield* Scope.make();
         const closingTrack = yield* realtime
           .push(Stream.make(audio()))
@@ -330,7 +330,7 @@ describe("Negotiation", () => {
         expect(env.peerConnections.created).toHaveLength(1);
         expect(env.peerConnections.latest().signalingState).toBe("stable");
         expect((yield* stayingTrack.state.get)._tag).toBe("Published");
-        expect((yield* realtime.session.get)._tag).toBe("Open");
+        expect((yield* realtime.sessionState.get)._tag).toBe("Open");
       }).pipe(Effect.provide(env.layer));
     }
   );
@@ -348,7 +348,7 @@ describe("Negotiation", () => {
             tracks: [{ trackName: "bad", mid: "0", errorCode: "session_error" }]
           }
         });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pushed = yield* realtime.push(Stream.make(audio()), {
           trackName: "bad"
         });
@@ -378,7 +378,7 @@ describe("Negotiation", () => {
             ]
           }
         });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("a"));
         yield* waitForTag(pulled.state.get, "Live", 500);
         expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
@@ -396,7 +396,7 @@ describe("Negotiation", () => {
       if (options.logLevel === "Warn") warnings.push(String(options.message));
     });
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const scope = yield* Scope.make();
       const pushed = yield* realtime
         .push(Stream.make(audio()))
@@ -410,7 +410,7 @@ describe("Negotiation", () => {
       yield* advance(100);
       expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(1);
       expect(warnings).toEqual([]);
-      expect((yield* realtime.session.get)._tag).toBe("Open");
+      expect((yield* realtime.sessionState.get)._tag).toBe("Open");
     }).pipe(
       Effect.provide(env.layer),
       Effect.provide(Logger.layer([collector]))
@@ -422,7 +422,7 @@ describe("Negotiation", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const closing = yield* Scope.make();
         const closingTrack = yield* realtime
           .push(Stream.make(audio()))
@@ -457,7 +457,7 @@ describe("Negotiation", () => {
           status: 503,
           body: { errorCode: "temporarily_unavailable_error" }
         });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pushed = yield* realtime.push(Stream.make(audio()), {
           trackName: "mic"
         });
@@ -489,7 +489,7 @@ describe("Negotiation", () => {
           status: 503,
           body: { errorCode: "temporarily_unavailable_error" }
         });
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pushed = yield* realtime.push(Stream.make(audio()));
         const retrying = yield* waitForTag(pushed.state.get, "Retrying");
         expect(retrying).toMatchObject({
@@ -523,7 +523,7 @@ describe("Negotiation", () => {
             body: { errorCode: "temporarily_unavailable_error" }
           });
         }
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const pushed = yield* realtime.push(Stream.make(audio()), {
           trackName: "mic"
         });
@@ -557,7 +557,7 @@ describe("Negotiation", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const staying = yield* realtime.push(Stream.make(audio()), {
           trackName: "staying"
         });
@@ -597,7 +597,7 @@ describe("Negotiation", () => {
           peerConnection.hangNext("createOffer");
         }
       };
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pushed = yield* realtime.push(Stream.make(audio()));
       const published = yield* waitForTag(pushed.state.get, "Published", 500);
       expect(published.metadata.sessionId).toBe("session-1");
@@ -609,7 +609,7 @@ describe("Negotiation", () => {
     () => {
       const env = makeTestEnvironment({ negotiationTimeout: "20 millis" });
       return Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
         const pushed = yield* realtime
           .push(Stream.make(audio()))

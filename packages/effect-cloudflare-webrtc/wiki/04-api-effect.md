@@ -125,8 +125,8 @@ The action for each error (try again, stop, or replace the session) is in
 
 ```mermaid
 flowchart TD
-  App[Application] --> PT[Realtime]
-  App --> Dev[Mic / Camera / Screenshare]
+  App[Application] --> PT[RealtimeClient]
+  App --> Dev[MicrophoneSource / CameraSource / ScreenShareSource]
   PT --> Api[RealtimeApi]
   PT --> Rtc[PeerConnections]
   Dev --> MD[MediaDevices]
@@ -139,7 +139,7 @@ flowchart TD
 
 | Service             | Responsibility                                                                                                                                                                      | Default layer                                         |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `Realtime`          | Session, push, pull.                                                                                                                                                                | `Realtime.layer(config)`                              |
+| `RealtimeClient`    | Session, push, pull.                                                                                                                                                                | `RealtimeClient.layer(config)`                        |
 | `RealtimeApi`       | Typed requests to the proxy route with `HttpClient` (Q-17). Decodes each response with `Schema`. Keeps the session token and sends it in a header (Q-16a). Records the API history. | `RealtimeApi.layer(config)`, needs `HttpClient`       |
 | `PeerConnections`   | Makes an `RTCPeerConnection` in a `Scope`.                                                                                                                                          | `PeerConnections.layerBrowser`                        |
 | `MediaDevices`      | `enumerateDevices`, device changes, `getUserMedia`, `getDisplayMedia`, permissions.                                                                                                 | `MediaDevices.layerBrowser`                           |
@@ -148,8 +148,9 @@ flowchart TD
 One layer gives all defaults, with the fetch `HttpClient`:
 
 ```ts
-const RealtimeLive: Layer.Layer<Realtime | MediaDevices | DevicePreferences> =
-  Realtime.layerBrowser({ prefix: "/realtime" });
+const RealtimeLive: Layer.Layer<
+  RealtimeClient | MediaDevices | DevicePreferences
+> = RealtimeClient.layerBrowser({ prefix: "/realtime" });
 ```
 
 ### Configuration
@@ -189,21 +190,21 @@ interface RealtimeConfig {
 }
 ```
 
-`credentials` is an option of `Realtime.layerBrowser` only, because it is
+`credentials` is an option of `RealtimeClient.layerBrowser` only, because it is
 an option of `fetch`. With a different `HttpClient`, the application sets it
 there.
 
 A relative `prefix` works only in a browser. In a different runtime, `prefix`
 must be a full URL.
 
-## 5. `Realtime`
+## 5. `RealtimeClient`
 
 ```ts
-class Realtime extends Context.Service<
-  Realtime,
+class RealtimeClient extends Context.Service<
+  RealtimeClient,
   {
     /** The state of the session (section 1 of 01). */
-    readonly session: Subscribable<SessionState>;
+    readonly sessionState: Subscribable<SessionState>;
 
     /** Publishes a track while the scope is open. */
     readonly push: <E, R>(
@@ -236,7 +237,7 @@ class Realtime extends Context.Service<
     /** Each API request and response when it occurs. */
     readonly apiEvents: Stream.Stream<ApiHistoryEntry>;
   }
->()("effect-cloudflare-webrtc/Realtime") {}
+>()("effect-cloudflare-webrtc/RealtimeClient") {}
 ```
 
 ### Session state
@@ -406,7 +407,11 @@ For code that wants the same shape as the RxJS API:
 declare const pushStream: <E, R>(
   source: Stream.Stream<MediaStreamTrack, E, R>,
   options?: PushOptions
-) => Stream.Stream<TrackMetadata, E | PushError | SessionFailed, R | Realtime>;
+) => Stream.Stream<
+  TrackMetadata,
+  E | PushError | SessionFailed,
+  R | RealtimeClient
+>;
 
 declare const pullStream: <E, R>(
   metadata: TrackMetadata | Stream.Stream<TrackMetadata, E, R>,
@@ -414,7 +419,7 @@ declare const pullStream: <E, R>(
 ) => Stream.Stream<
   MediaStreamTrack,
   E | PullError | SessionFailed,
-  R | Realtime
+  R | RealtimeClient
 >;
 ```
 
@@ -426,8 +431,8 @@ service.
 
 ```ts
 const program = Effect.gen(function* () {
-  const realtime = yield* Realtime;
-  const mic = yield* Mic.make();
+  const realtime = yield* RealtimeClient;
+  const mic = yield* MicrophoneSource.make();
 
   const pushed = yield* realtime.push(mic.broadcastTrack);
 
@@ -444,37 +449,35 @@ const program = Effect.gen(function* () {
 
   yield* mic.startBroadcasting;
   yield* Effect.never;
-}).pipe(Effect.scoped, Effect.provide(Realtime.layerBrowser()));
+}).pipe(Effect.scoped, Effect.provide(RealtimeClient.layerBrowser()));
 ```
 
 ## 6. Media sources
 
-Source files: `BroadcastTrack.ts`, `MediaDevice.ts` (`Mic`, `Camera`),
-`Screenshare.ts`, `ResilientTrack.ts`, `MediaDevices.ts`,
-`DevicePreferences.ts`, `FallbackTracks.ts`, `AudioSink.ts`. The modules
-`BroadcastTrack`, `Screenshare`, and `AudioSink` are exported as namespaces:
-`BroadcastTrack.make`, `Screenshare.make`, `AudioSink.make`.
+Source files: `TrackSource.ts`, `DeviceSource.ts` (`MicrophoneSource`, `CameraSource`),
+`ScreenShareSource.ts`, `ResilientTrack.ts`, `MediaDevices.ts`,
+`DevicePreferences.ts`, `FallbackTracks.ts`, `AudioSink.ts`. Each of `TrackSource`, `ScreenShareSource`, and `AudioSink` names both the type and the value with its `.make` constructor. Import their option types directly from the client entry point.
 
 ### Broadcast track (section 10 of 01)
 
 ```ts
-interface BroadcastTrack<E = never> {
+interface TrackSource<E = never> {
   /** Content or fallback (BC-02). Never fails (BC-11). Shared: one acquisition for all consumers. */
   readonly broadcastTrack: Stream.Stream<MediaStreamTrack>;
   /** Content while the source is enabled (BC-08). */
   readonly localMonitorTrack: Stream.Stream<MediaStreamTrack>;
 
-  readonly isSourceEnabled: Subscribable<boolean>;
+  readonly isEnabled: Subscribable<boolean>;
   readonly isBroadcasting: Subscribable<boolean>;
 
-  readonly enableSource: Effect.Effect<void>;
-  readonly disableSource: Effect.Effect<void>;
-  readonly toggleIsSourceEnabled: Effect.Effect<void>;
+  readonly enable: Effect.Effect<void>;
+  readonly disable: Effect.Effect<void>;
+  readonly toggleEnabled: Effect.Effect<void>;
   readonly startBroadcasting: Effect.Effect<void>;
   readonly stopBroadcasting: Effect.Effect<void>;
   readonly toggleBroadcasting: Effect.Effect<void>;
 
-  /** Errors of the content source and of the transformations. Each error also disables the source (BC-11). */
+  /** Errors of the content source and of the transforms. Each error also disables the source (BC-11). */
   readonly errors: Stream.Stream<E | TransformFailed>;
 
   /** Adds a transformation while the scope is open. Closing the scope removes it (BC-12). */
@@ -491,7 +494,7 @@ type TrackTransform = (
 
 Changes from today:
 
-- The transformations run one time, and the monitor track and the broadcast
+- The transforms run one time, and the monitor track and the broadcast
   track share the result (BUG-27).
 - `addTransform` uses a `Scope`. There is no `removeTransform`.
 - A transformation gives one output track for one input track (Q-10).
@@ -499,20 +502,20 @@ Changes from today:
 ### Mic and camera (sections 7 to 9 and 12 of 01)
 
 ```ts
-interface MediaDeviceOptions {
+interface DeviceSourceOptions {
   /** Initial broadcast request. Default: false. */
   readonly broadcasting?: boolean;
   /** Default: true for the mic, false for the camera (BC-09). */
-  readonly retainIdleTrack?: boolean;
-  /** Initial `isSourceEnabled`. Default: true. */
-  readonly activateSource?: boolean;
+  readonly keepSourceAlive?: boolean;
+  /** Initial `isEnabled`. Default: true. */
+  readonly enabled?: boolean;
   readonly constraints?: Omit<MediaTrackConstraints, "deviceId" | "groupId">;
-  readonly transformations?: ReadonlyArray<TrackTransform>;
+  readonly transforms?: ReadonlyArray<TrackTransform>;
 }
 
-interface MediaDevice extends BroadcastTrack<SourceError> {
+interface DeviceSource extends TrackSource<SourceError> {
   readonly permissionState: Subscribable<PermissionState | "unknown">;
-  readonly devices: Subscribable<ReadonlyArray<MediaDeviceInfo>>;
+  readonly availableDevices: Subscribable<ReadonlyArray<MediaDeviceInfo>>;
   /** `undefined` when there is no device (BUG-26). */
   readonly activeDevice: Subscribable<MediaDeviceInfo | undefined>;
   readonly setPreferredDevice: (device: MediaDeviceInfo) => Effect.Effect<void>;
@@ -520,16 +523,16 @@ interface MediaDevice extends BroadcastTrack<SourceError> {
   readonly deviceFailures: Stream.Stream<MediaDeviceInfo>;
 }
 
-declare const Mic: {
+declare const MicrophoneSource: {
   readonly make: (
-    options?: MediaDeviceOptions
+    options?: DeviceSourceOptions
   ) => Effect.Effect<
-    MediaDevice,
+    DeviceSource,
     never,
     Scope.Scope | MediaDevices | DevicePreferences
   >;
 };
-declare const Camera: typeof Mic;
+declare const CameraSource: typeof MicrophoneSource;
 ```
 
 `onDeviceFailure` becomes the `deviceFailures` stream.
@@ -538,10 +541,10 @@ declare const Camera: typeof Mic;
 ### Screen share (section 12 of 01)
 
 ```ts
-interface ScreenshareOptions {
+interface ScreenShareSourceOptions {
   /** Default: false (SS-02). */
-  readonly activateSource?: boolean;
-  readonly retainIdleTracks?: boolean;
+  readonly enabled?: boolean;
+  readonly keepSourceAlive?: boolean;
   readonly audio?:
     | boolean
     | {
@@ -556,28 +559,28 @@ interface ScreenshareOptions {
       };
 }
 
-type ScreenshareTrack = Omit<
-  BroadcastTrack,
-  "isSourceEnabled" | "enableSource" | "disableSource" | "toggleIsSourceEnabled"
+type ScreenShareTrack = Omit<
+  TrackSource,
+  "isEnabled" | "enable" | "disable" | "toggleEnabled"
 >;
 
-interface Screenshare {
-  readonly audio: ScreenshareTrack;
-  readonly video: ScreenshareTrack;
-  readonly isSourceEnabled: Subscribable<boolean>;
+interface ScreenShareSource {
+  readonly audio: ScreenShareTrack;
+  readonly video: ScreenShareTrack;
+  readonly isEnabled: Subscribable<boolean>;
   readonly isBroadcasting: Subscribable<boolean>;
-  readonly enableSource: Effect.Effect<void>;
-  readonly disableSource: Effect.Effect<void>;
-  readonly toggleIsSourceEnabled: Effect.Effect<void>;
+  readonly enable: Effect.Effect<void>;
+  readonly disable: Effect.Effect<void>;
+  readonly toggleEnabled: Effect.Effect<void>;
   readonly startBroadcasting: Effect.Effect<void>;
   readonly stopBroadcasting: Effect.Effect<void>;
   readonly toggleBroadcasting: Effect.Effect<void>;
 }
 
-declare const Screenshare: {
+declare const ScreenShareSource: {
   readonly make: (
-    options?: ScreenshareOptions
-  ) => Effect.Effect<Screenshare, never, Scope.Scope | MediaDevices>;
+    options?: ScreenShareSourceOptions
+  ) => Effect.Effect<ScreenShareSource, never, Scope.Scope | MediaDevices>;
 };
 ```
 
@@ -603,14 +606,14 @@ declare const resilientTrack: (options: {
 }) => Stream.Stream<MediaStreamTrack, SourceError, MediaDevices>;
 
 /** Section 10 of 01. */
-declare const BroadcastTrack: {
+declare const TrackSource: {
   readonly make: <E, R>(options: {
     readonly contentTrack: Stream.Stream<MediaStreamTrack, E, R>;
     readonly fallbackTrack: Stream.Stream<MediaStreamTrack>;
     readonly broadcasting?: boolean;
-    readonly retainIdleTrack?: boolean;
-    readonly transformations?: ReadonlyArray<TrackTransform>;
-  }) => Effect.Effect<BroadcastTrack, never, R | Scope.Scope>;
+    readonly keepSourceAlive?: boolean;
+    readonly transforms?: ReadonlyArray<TrackTransform>;
+  }) => Effect.Effect<TrackSource, never, R | Scope.Scope>;
 };
 
 /** Section 11 of 01. */
@@ -628,7 +631,7 @@ interface AudioSink {
   ) => Effect.Effect<void, never, R | Scope.Scope>;
   readonly isSinkIdSupported: boolean;
   readonly setSinkId: (sinkId: string) => Effect.Effect<void, SinkError>;
-  readonly devices: Subscribable<ReadonlyArray<MediaDeviceInfo>>;
+  readonly availableDevices: Subscribable<ReadonlyArray<MediaDeviceInfo>>;
   /** `false` when the browser blocked `play()`. The application can then ask the user for a gesture. */
   readonly isPlaying: Subscribable<boolean>;
 }

@@ -179,10 +179,10 @@ export interface PulledTrack<E = never> {
 }
 
 /** Pushes local tracks to the Realtime SFU and pulls remote tracks from it. */
-export class Realtime extends Context.Service<
-  Realtime,
+export class RealtimeClient extends Context.Service<
+  RealtimeClient,
   {
-    readonly session: Subscribable<SessionState>;
+    readonly sessionState: Subscribable<SessionState>;
     /** Publishes a track while the scope is open. */
     readonly push: <E = never, R = never>(
       source: Stream.Stream<MediaStreamTrack, E, R>,
@@ -207,12 +207,12 @@ export class Realtime extends Context.Service<
     /** Each API request and response when it occurs. */
     readonly apiEvents: Stream.Stream<ApiHistoryEntry>;
   }
->()("effect-cloudflare-webrtc/Realtime") {
+>()("effect-cloudflare-webrtc/RealtimeClient") {
   /** Needs `RealtimeApi` and `PeerConnections`. */
   static layer = (
     config?: RealtimeConfig
-  ): Layer.Layer<Realtime, never, RealtimeApi | PeerConnections> =>
-    Layer.effect(Realtime, make(config));
+  ): Layer.Layer<RealtimeClient, never, RealtimeApi | PeerConnections> =>
+    Layer.effect(RealtimeClient, make(config));
 
   /**
    * All defaults for a browser: `fetch`, `RTCPeerConnection`, the devices
@@ -223,9 +223,9 @@ export class Realtime extends Context.Service<
       /** Use "include" for a cross-origin prefix. Default: "same-origin". */
       readonly credentials?: RequestCredentials;
     }
-  ): Layer.Layer<Realtime | MediaDevices | DevicePreferences> =>
+  ): Layer.Layer<RealtimeClient | MediaDevices | DevicePreferences> =>
     Layer.mergeAll(
-      Realtime.layer(config).pipe(
+      RealtimeClient.layer(config).pipe(
         Layer.provide(PeerConnections.layerBrowser),
         Layer.provide(RealtimeApi.layer(config)),
         Layer.provide(FetchHttpClient.layer),
@@ -898,8 +898,8 @@ const make = (config?: RealtimeConfig) =>
         };
       });
 
-    return Realtime.of({
-      session: map(fromSubscriptionRef(manager.state), publicSessionState),
+    return RealtimeClient.of({
+      sessionState: map(fromSubscriptionRef(manager.state), publicSessionState),
       push,
       pull,
       transceivers: Stream.fromPubSub(manager.transceivers),
@@ -933,10 +933,14 @@ const make = (config?: RealtimeConfig) =>
 export const pushStream = <E = never, R = never>(
   source: Stream.Stream<MediaStreamTrack, E, R>,
   options?: PushOptions
-): Stream.Stream<TrackMetadata, E | PushError | SessionFailed, R | Realtime> =>
+): Stream.Stream<
+  TrackMetadata,
+  E | PushError | SessionFailed,
+  R | RealtimeClient
+> =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pushed = yield* realtime.push(source, options);
       return pushed.state.changes.pipe(
         Stream.flatMap(
@@ -966,11 +970,11 @@ export const pullStream = <E = never, R = never>(
 ): Stream.Stream<
   MediaStreamTrack,
   E | PullError | SessionFailed,
-  R | Realtime
+  R | RealtimeClient
 > =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pulled = yield* realtime.pull(metadata, options);
       return pulled.state.changes.pipe(
         Stream.flatMap(

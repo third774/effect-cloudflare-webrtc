@@ -19,7 +19,7 @@ export type TrackTransform = (
   track: MediaStreamTrack
 ) => Effect.Effect<MediaStreamTrack, unknown, Scope.Scope>;
 
-export interface BroadcastTrack<E = never> {
+export interface TrackSource<E = never> {
   /**
    * The track to push. It is the content track while the source is enabled
    * and the broadcast is started. In all other conditions it is the fallback
@@ -32,32 +32,32 @@ export interface BroadcastTrack<E = never> {
    */
   readonly localMonitorTrack: Stream.Stream<MediaStreamTrack>;
   /** When false, the content source is not acquired. */
-  readonly isSourceEnabled: Subscribable<boolean>;
+  readonly isEnabled: Subscribable<boolean>;
   /** True while the content track is in the broadcast track. */
   readonly isBroadcasting: Subscribable<boolean>;
-  readonly enableSource: Effect.Effect<void>;
+  readonly enable: Effect.Effect<void>;
   /** Also stops the broadcast. */
-  readonly disableSource: Effect.Effect<void>;
-  readonly toggleIsSourceEnabled: Effect.Effect<void>;
+  readonly disable: Effect.Effect<void>;
+  readonly toggleEnabled: Effect.Effect<void>;
   /** Also enables the source. */
   readonly startBroadcasting: Effect.Effect<void>;
   readonly stopBroadcasting: Effect.Effect<void>;
   readonly toggleBroadcasting: Effect.Effect<void>;
   /**
-   * Each error of the content source and of the transformations. An error
+   * Each error of the content source and of the transforms. An error
    * also disables the source. No old error is given again.
    */
   readonly errors: Stream.Stream<E | TransformFailed>;
   /**
    * Adds a transformation while the scope is open. The content source is
-   * not released when the transformations change.
+   * not released when the transforms change.
    */
   readonly addTransform: (
     transform: TrackTransform
   ) => Effect.Effect<void, never, Scope.Scope>;
 }
 
-export interface BroadcastTrackOptions<E, R> {
+export interface TrackSourceOptions<E, R> {
   /** The source of the content. It is run only while it is necessary. */
   readonly contentTrack: Stream.Stream<MediaStreamTrack, E, R>;
   /** The track that is sent while there is no content. */
@@ -69,10 +69,10 @@ export interface BroadcastTrackOptions<E, R> {
    * broadcast track has a consumer, also with the broadcast stopped. This
    * makes the start of a broadcast immediate. Default: false.
    */
-  readonly retainIdleTrack?: boolean;
+  readonly keepSourceAlive?: boolean;
   /** The source is enabled at the start. Default: true. */
-  readonly activateSource?: boolean;
-  readonly transformations?: ReadonlyArray<TrackTransform>;
+  readonly enabled?: boolean;
+  readonly transforms?: ReadonlyArray<TrackTransform>;
 }
 
 /** The state of one broadcast track. */
@@ -98,12 +98,12 @@ type Model = TrackModel;
 
 export const initialTrackModel = (options: {
   readonly broadcasting?: boolean;
-  readonly transformations?: ReadonlyArray<TrackTransform>;
+  readonly transforms?: ReadonlyArray<TrackTransform>;
 }): TrackModel => ({
   shouldBroadcast: options.broadcasting ?? false,
   broadcastConsumers: 0,
   monitorConsumers: 0,
-  transforms: options.transformations ?? [],
+  transforms: options.transforms ?? [],
   content: Option.none(),
   fallback: Option.none()
 });
@@ -121,19 +121,19 @@ export const isBroadcastingNow = (isEnabled: boolean, current: TrackModel) =>
   hasContent(isEnabled, current) && current.broadcastConsumers > 0;
 
 /**
- * `BroadcastTrack.make` on a state that more than one broadcast track can
+ * `TrackSource.make` on a state that more than one broadcast track can
  * share. The screen share uses this for its two tracks.
  */
-export const makeBroadcastTrack = <E, R>(
+export const makeTrackSource = <E, R>(
   options: Omit<
-    BroadcastTrackOptions<E, R>,
-    "broadcasting" | "activateSource" | "transformations"
+    TrackSourceOptions<E, R>,
+    "broadcasting" | "enabled" | "transforms"
   >,
   state: SubscriptionRef.SubscriptionRef<SourceModel>,
   index: number
-): Effect.Effect<BroadcastTrack<E>, never, R | Scope.Scope> =>
+): Effect.Effect<TrackSource<E>, never, R | Scope.Scope> =>
   Effect.gen(function* () {
-    const retain = options.retainIdleTrack ?? false;
+    const retain = options.keepSourceAlive ?? false;
     const errors = yield* PubSub.unbounded<E | TransformFailed>();
     const trackOf = (source: SourceModel) =>
       source.tracks[index] ?? initialTrackModel({});
@@ -164,13 +164,13 @@ export const makeBroadcastTrack = <E, R>(
       changes: derive(f)
     });
 
-    const enableSource = updateSource((_, current) => [true, current]);
+    const enable = updateSource((_, current) => [true, current]);
     const stopBroadcasting = update((current) => ({
       ...current,
       shouldBroadcast: false
     }));
     // The broadcast of each track of the source stops with the source.
-    const disableSource = SubscriptionRef.update(state, disabled);
+    const disable = SubscriptionRef.update(state, disabled);
     const startBroadcasting = updateSource((_, current) => [
       true,
       { ...current, shouldBroadcast: true }
@@ -188,11 +188,11 @@ export const makeBroadcastTrack = <E, R>(
     const sourceFailed = (error: E | TransformFailed) =>
       // Disabling the source interrupts the fiber that runs this effect.
       PubSub.publish(errors, error).pipe(
-        Effect.andThen(disableSource),
+        Effect.andThen(disable),
         Effect.uninterruptible
       );
 
-    /** Runs the content source, and applies the transformations to it. */
+    /** Runs the content source, and applies the transforms to it. */
     const runContent = Effect.gen(function* () {
       const raw = yield* SubscriptionRef.make(Option.none<MediaStreamTrack>());
       yield* Stream.zipLatest(
@@ -230,7 +230,7 @@ export const makeBroadcastTrack = <E, R>(
     }).pipe(
       Effect.scoped,
       // The source ended, for example the user stopped the screen share.
-      Effect.andThen(disableSource),
+      Effect.andThen(disable),
       Effect.catch(sourceFailed),
       Effect.ensuring(
         update((current) => ({ ...current, content: Option.none() }))
@@ -297,11 +297,11 @@ export const makeBroadcastTrack = <E, R>(
       localMonitorTrack: output("monitorConsumers", (isEnabled, current) =>
         isEnabled ? current.content : current.fallback
       ),
-      isSourceEnabled: subscribable((isEnabled) => isEnabled),
+      isEnabled: subscribable((isEnabled) => isEnabled),
       isBroadcasting: subscribable(isBroadcastingNow),
-      enableSource,
-      disableSource,
-      toggleIsSourceEnabled: SubscriptionRef.update(state, (current) =>
+      enable,
+      disable,
+      toggleEnabled: SubscriptionRef.update(state, (current) =>
         current.enabled ? disabled(current) : { ...current, enabled: true }
       ),
       startBroadcasting,
@@ -330,17 +330,19 @@ export const makeBroadcastTrack = <E, R>(
   });
 
 /**
- * A track for `Realtime.push` that changes between a content track and a
+ * A track for `RealtimeClient.push` that changes between a content track and a
  * fallback track. The change uses `replaceTrack`, so there is no new
  * negotiation and other parties do not pull again.
  */
-export const make = <E = never, R = never>(
-  options: BroadcastTrackOptions<E, R>
-): Effect.Effect<BroadcastTrack<E>, never, R | Scope.Scope> =>
+const make = <E = never, R = never>(
+  options: TrackSourceOptions<E, R>
+): Effect.Effect<TrackSource<E>, never, R | Scope.Scope> =>
   Effect.flatMap(
     SubscriptionRef.make<SourceModel>({
-      enabled: options.activateSource ?? true,
+      enabled: options.enabled ?? true,
       tracks: [initialTrackModel(options)]
     }),
-    (state) => makeBroadcastTrack(options, state, 0)
+    (state) => makeTrackSource(options, state, 0)
   );
+
+export const TrackSource = { make };

@@ -22,7 +22,7 @@ const order: ReadonlyArray<LogLevel> = [
 let globalLevel: LogLevel = "warn";
 
 /**
- * Sets the log level of the media sources (`getMic` and the others) and of
+ * Sets the log level of the media sources (`createMicrophoneSource` and the others) and of
  * each client that has no `logLevel` option. Default: "warn".
  */
 export function setLogLevel(level: LogLevel): void {

@@ -3,12 +3,15 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
-import * as BroadcastTrack from "../effect/client/BroadcastTrack";
+import { TrackSource } from "../effect/client/index";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
 import { advance, eventually } from "./helpers";
 
 import type * as Cause from "effect/Cause";
-import type { TrackTransform } from "../effect/client/BroadcastTrack";
+import type {
+  TrackSourceOptions,
+  TrackTransform
+} from "../effect/client/index";
 
 /** A content source that the test controls. Each run makes a new track. */
 class FakeSource {
@@ -89,13 +92,11 @@ const collect = <A>(stream: Stream.Stream<A>) =>
 const labels = (tracks: ReadonlyArray<MediaStreamTrack>) =>
   tracks.map((track) => track.label);
 
-const setup = (
-  options: Partial<BroadcastTrack.BroadcastTrackOptions<string, never>> = {}
-) =>
+const setup = (options: Partial<TrackSourceOptions<string, never>> = {}) =>
   Effect.gen(function* () {
     const source = new FakeSource();
     const fallback = new FakeFallback();
-    const broadcast = yield* BroadcastTrack.make({
+    const broadcast: TrackSource<string> = yield* TrackSource.make({
       contentTrack: source.stream,
       fallbackTrack: fallback.stream,
       ...options
@@ -103,7 +104,7 @@ const setup = (
     return { source, fallback, broadcast };
   });
 
-describe("BroadcastTrack", () => {
+describe("TrackSource", () => {
   it.effect(
     "BC-01 BC-02 BC-06 the broadcast track is the fallback until the broadcast starts, then the content",
     () =>
@@ -112,7 +113,7 @@ describe("BroadcastTrack", () => {
         const tracks = yield* collect(broadcast.broadcastTrack);
         yield* eventually(() => tracks.length === 1);
         expect(labels(tracks)).toEqual(["fallback"]);
-        expect(yield* broadcast.isSourceEnabled.get).toBe(true);
+        expect(yield* broadcast.isEnabled.get).toBe(true);
         expect(yield* broadcast.isBroadcasting.get).toBe(false);
         expect(source.starts).toBe(0);
 
@@ -125,7 +126,7 @@ describe("BroadcastTrack", () => {
         yield* eventually(() => tracks.length === 3);
         expect(labels(tracks)).toEqual(["fallback", "content-0", "fallback"]);
         expect(yield* broadcast.isBroadcasting.get).toBe(false);
-        expect(yield* broadcast.isSourceEnabled.get).toBe(true);
+        expect(yield* broadcast.isEnabled.get).toBe(true);
       })
   );
 
@@ -134,7 +135,7 @@ describe("BroadcastTrack", () => {
     () =>
       Effect.gen(function* () {
         const source = new FakeFallback();
-        const broadcast = yield* BroadcastTrack.make({
+        const broadcast = yield* TrackSource.make({
           contentTrack: Stream.never,
           fallbackTrack: source.stream,
           broadcasting: true
@@ -181,20 +182,20 @@ describe("BroadcastTrack", () => {
   );
 
   it.effect(
-    "BC-07 startBroadcasting enables the source, and disableSource stops the broadcast",
+    "BC-07 startBroadcasting enables the source, and disable stops the broadcast",
     () =>
       Effect.gen(function* () {
-        const { broadcast } = yield* setup({ activateSource: false });
+        const { broadcast } = yield* setup({ enabled: false });
         const tracks = yield* collect(broadcast.broadcastTrack);
-        expect(yield* broadcast.isSourceEnabled.get).toBe(false);
+        expect(yield* broadcast.isEnabled.get).toBe(false);
         yield* broadcast.startBroadcasting;
         yield* eventually(() => tracks.length === 2);
-        expect(yield* broadcast.isSourceEnabled.get).toBe(true);
-        yield* broadcast.disableSource;
+        expect(yield* broadcast.isEnabled.get).toBe(true);
+        yield* broadcast.disable;
         yield* eventually(() => tracks.length === 3);
         expect(yield* broadcast.isBroadcasting.get).toBe(false);
         // The broadcast does not start again with the source.
-        yield* broadcast.enableSource;
+        yield* broadcast.enable;
         yield* advance(5);
         expect(labels(tracks)).toEqual(["fallback", "content-0", "fallback"]);
       })
@@ -209,11 +210,11 @@ describe("BroadcastTrack", () => {
         yield* eventually(() => monitor.length === 1);
         expect(labels(monitor)).toEqual(["content-0"]);
         expect(fallback.starts).toBe(0);
-        yield* broadcast.disableSource;
+        yield* broadcast.disable;
         yield* eventually(() => monitor.length === 2);
         expect(labels(monitor)).toEqual(["content-0", "fallback"]);
         expect(source.active).toBe(0);
-        yield* broadcast.enableSource;
+        yield* broadcast.enable;
         yield* eventually(() => monitor.length === 3);
         expect(labels(monitor)).toEqual(["content-0", "fallback", "content-1"]);
         expect(fallback.active).toBe(0);
@@ -221,10 +222,10 @@ describe("BroadcastTrack", () => {
   );
 
   it.effect(
-    "BC-09 with retainIdleTrack, the content source stays acquired while the broadcast is stopped",
+    "BC-09 with keepSourceAlive, the content source stays acquired while the broadcast is stopped",
     () =>
       Effect.gen(function* () {
-        const { source, broadcast } = yield* setup({ retainIdleTrack: true });
+        const { source, broadcast } = yield* setup({ keepSourceAlive: true });
         const tracks = yield* collect(broadcast.broadcastTrack);
         yield* eventually(() => source.active === 1);
         expect(labels(tracks)).toEqual(["fallback"]);
@@ -245,7 +246,7 @@ describe("BroadcastTrack", () => {
   );
 
   it.effect(
-    "BC-09 with no retainIdleTrack, the content source is released when the broadcast stops",
+    "BC-09 with no keepSourceAlive, the content source is released when the broadcast stops",
     () =>
       Effect.gen(function* () {
         const { source, broadcast } = yield* setup();
@@ -270,7 +271,7 @@ describe("BroadcastTrack", () => {
         yield* eventually(() => tracks.at(-1)?.label === "content-0");
         yield* source.end();
         yield* eventually(() => tracks.at(-1)?.label === "fallback");
-        expect(yield* broadcast.isSourceEnabled.get).toBe(false);
+        expect(yield* broadcast.isEnabled.get).toBe(false);
         expect(yield* broadcast.isBroadcasting.get).toBe(false);
         expect(errors).toEqual([]);
       })
@@ -287,7 +288,7 @@ describe("BroadcastTrack", () => {
         yield* source.fail("NotAllowedError");
         yield* eventually(() => tracks.at(-1)?.label === "fallback");
         expect(errors).toEqual(["NotAllowedError"]);
-        expect(yield* broadcast.isSourceEnabled.get).toBe(false);
+        expect(yield* broadcast.isEnabled.get).toBe(false);
         // The source can be started again.
         yield* broadcast.startBroadcasting;
         yield* eventually(() => tracks.at(-1)?.label === "content-1");
@@ -320,13 +321,13 @@ describe("BroadcastTrack", () => {
       );
 
   it.effect(
-    "BC-12 BC-13 BC-14 BUG-28 the transformations apply in sequence to the content track only",
+    "BC-12 BC-13 BC-14 BUG-28 the transforms apply in sequence to the content track only",
     () =>
       Effect.gen(function* () {
         const log: string[] = [];
         const { broadcast } = yield* setup({
           broadcasting: true,
-          transformations: [tagged("a", log), tagged("b", log)]
+          transforms: [tagged("a", log), tagged("b", log)]
         });
         const tracks = yield* collect(broadcast.broadcastTrack);
         yield* eventually(() => tracks.length === 2);
@@ -355,14 +356,14 @@ describe("BroadcastTrack", () => {
   );
 
   it.effect(
-    "BUG-27 the transformations run one time for the broadcast track and the monitor track",
+    "BUG-27 the transforms run one time for the broadcast track and the monitor track",
     () =>
       Effect.gen(function* () {
         const log: string[] = [];
         const { source, broadcast } = yield* setup({
           broadcasting: true,
-          retainIdleTrack: true,
-          transformations: [tagged("blur", log)]
+          keepSourceAlive: true,
+          transforms: [tagged("blur", log)]
         });
         const tracks = yield* collect(broadcast.broadcastTrack);
         const monitor = yield* collect(broadcast.localMonitorTrack);
@@ -379,7 +380,7 @@ describe("BroadcastTrack", () => {
       Effect.gen(function* () {
         const { broadcast } = yield* setup({
           broadcasting: true,
-          transformations: [() => Effect.fail("no model")]
+          transforms: [() => Effect.fail("no model")]
         });
         const errors = yield* collect(broadcast.errors);
         const tracks = yield* collect(broadcast.broadcastTrack);
@@ -388,7 +389,7 @@ describe("BroadcastTrack", () => {
           _tag: "TransformFailed",
           cause: "no model"
         });
-        expect(yield* broadcast.isSourceEnabled.get).toBe(false);
+        expect(yield* broadcast.isEnabled.get).toBe(false);
         expect(labels(tracks)).toEqual(["fallback"]);
       })
   );
@@ -430,7 +431,7 @@ describe("BroadcastTrack", () => {
           });
           return track;
         };
-        const broadcast = yield* BroadcastTrack.make({
+        const broadcast = yield* TrackSource.make({
           contentTrack: Stream.concat(
             Stream.make(poison("content")),
             Stream.never
@@ -460,11 +461,11 @@ describe("BroadcastTrack", () => {
       const tracks = yield* collect(broadcast.broadcastTrack);
       yield* broadcast.toggleBroadcasting;
       yield* eventually(() => tracks.length === 2);
-      yield* broadcast.toggleIsSourceEnabled;
+      yield* broadcast.toggleEnabled;
       yield* eventually(() => tracks.length === 3);
-      expect(yield* broadcast.isSourceEnabled.get).toBe(false);
-      yield* broadcast.toggleIsSourceEnabled;
-      expect(yield* broadcast.isSourceEnabled.get).toBe(true);
+      expect(yield* broadcast.isEnabled.get).toBe(false);
+      yield* broadcast.toggleEnabled;
+      expect(yield* broadcast.isEnabled.get).toBe(true);
       expect(labels(tracks)).toEqual(["fallback", "content-0", "fallback"]);
     })
   );

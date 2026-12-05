@@ -6,10 +6,10 @@ import { usePulledTrack, usePushedTrack } from "../../react/index";
 import { FakeMediaStreamTrack } from "../fakes/FakeWebRtc";
 import { makePlainClient, sleep, until } from "./helpers";
 
-import type { Realtime } from "../../client/Realtime";
+import type { RealtimeClient } from "../../client/RealtimeClient";
 import type { TrackMetadata } from "../../client/types";
 
-const clients: Realtime[] = [];
+const clients: RealtimeClient[] = [];
 const client = () => {
   const made = makePlainClient();
   clients.push(made.realtime);

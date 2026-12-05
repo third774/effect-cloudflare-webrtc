@@ -40,7 +40,7 @@ export interface AudioSink {
   /** Selects the audio output device. */
   readonly setSinkId: (sinkId: string) => Effect.Effect<void, SinkError>;
   /** The audio output devices. */
-  readonly devices: Subscribable<ReadonlyArray<MediaDeviceInfo>>;
+  readonly availableDevices: Subscribable<ReadonlyArray<MediaDeviceInfo>>;
   /**
    * False when the element does not play, for example because the browser
    * blocked it. The application can then call `play()` of the element from
@@ -53,7 +53,7 @@ export interface AudioSink {
  * Plays all attached audio tracks in one `<audio>` element. Closing the
  * scope removes all tracks from the element.
  */
-export const make = (
+const make = (
   options: AudioSinkOptions
 ): Effect.Effect<AudioSink, never, Scope.Scope | MediaDevices> =>
   Effect.gen(function* () {
@@ -159,7 +159,9 @@ export const make = (
         }),
       isSinkIdSupported: element.setSinkId !== undefined,
       setSinkId: selectSink,
-      devices: fromSubscriptionRef(devices),
+      availableDevices: fromSubscriptionRef(devices),
       isPlaying: fromSubscriptionRef(isPlaying)
     };
   });
+
+export const AudioSink = { make };

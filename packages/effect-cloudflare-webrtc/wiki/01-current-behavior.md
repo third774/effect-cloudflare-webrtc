@@ -191,24 +191,24 @@ Source: `client/deviceManager.ts`, `client/getDevices.ts`.
 
 ## 10. Broadcast track
 
-Source: `client/makeBroadcastTrack.ts`, `fixtures/partytracks/source-flow.md`.
+Source: `client/makeTrackSource.ts`, `fixtures/partytracks/source-flow.md`.
 
 | ID    | Behavior                                                                                                                                                                                                      | Carry        | Status |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ------ |
-| BC-01 | Three states: `isSourceEnabled` (the source can be acquired), "should broadcast" (the user request), and `isBroadcasting` (content is really in the broadcast track).                                         | Keep         | Done   |
+| BC-01 | Three states: `isEnabled` (the source can be acquired), "should broadcast" (the user request), and `isBroadcasting` (content is really in the broadcast track).                                               | Keep         | Done   |
 | BC-02 | `broadcastTrack$` is the content track when the source is enabled and broadcast is requested. In all other conditions it is the fallback track.                                                               | Keep         | Done   |
 | BC-03 | Mute and unmute change the track with `replaceTrack` (PUSH-08). There is no renegotiation. Remote parties do not pull again.                                                                                  | Keep         | Done   |
 | BC-04 | The fallback track stays active while `broadcastTrack$` has a subscriber. It is not made again for each mute.                                                                                                 | Keep         | Done   |
 | BC-05 | The fallback track sends a small quantity of data. This lets PUSH-06 complete when the push starts muted.                                                                                                     | Keep         | Done   |
 | BC-06 | `isBroadcasting$` becomes `true` only when the content track is emitted, not when broadcast is requested.                                                                                                     | Keep         | Done   |
-| BC-07 | `startBroadcasting()` also enables the source. `disableSource()` also stops the broadcast.                                                                                                                    | Keep         | Done   |
+| BC-07 | `startBroadcasting()` also enables the source. `disable()` also stops the broadcast.                                                                                                                          | Keep         | Done   |
 | BC-08 | `localMonitorTrack$` is the content track while the source is enabled, also when the broadcast is stopped. If the source is disabled, it is the fallback track.                                               | Keep         | Done   |
-| BC-09 | `retainIdleTrack`: the content source stays acquired while the source is enabled, also with no broadcast. Default: `true` for the mic (immediate unmute), `false` for the camera (the camera light goes off). | Keep         | Done   |
+| BC-09 | `keepSourceAlive`: the content source stays acquired while the source is enabled, also with no broadcast. Default: `true` for the mic (immediate unmute), `false` for the camera (the camera light goes off). | Keep         | Done   |
 | BC-10 | When the content source completes (for example the screen share ends), the source is disabled and the broadcast track goes back to the fallback.                                                              | Keep         | Done   |
 | BC-11 | When the content source fails, the source is disabled, the error is emitted on `error$`, and the broadcast track goes back to the fallback. The broadcast track does not fail. Verified with a test script.   | Keep         | Done   |
 | BC-12 | Transformations: an ordered list of `(track) => Observable<track>`. `addTransform` and `removeTransform` change the list. The content source is not released when the list changes.                           | Fix (BUG-27) | Done   |
 | BC-13 | Transformations apply to the content track only, not to the fallback track.                                                                                                                                   | Keep         | Done   |
-| BC-14 | Options: `broadcasting` (initial request, default `false`), `activateSource` (initial `isSourceEnabled`, default `true` for devices), `transformations`.                                                      | Fix (BUG-28) | Done   |
+| BC-14 | Options: `broadcasting` (initial request, default `false`), `enabled` (initial `isEnabled`, default `true` for devices), `transforms`.                                                                        | Fix (BUG-28) | Done   |
 
 ## 11. Fallback tracks
 
@@ -225,20 +225,20 @@ Source: `client/inaudibleTrack$.ts`, `client/blackCanvasTrack$.ts`.
 
 ## 12. Mic, camera, and screen share
 
-Source: `client/getDevices.ts`, `client/getScreenshare.ts`,
+Source: `client/getDevices.ts`, `client/createScreenShareSource.ts`,
 `client/screenshare$.ts`.
 
 | ID    | Behavior                                                                                                                                                             | Carry        | Status |
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ------ |
-| MC-01 | `getMic()` and `getCamera()` combine sections 7 to 11: device list, permission state, preference, resilient acquisition, broadcast track.                            | Keep         | Done   |
+| MC-01 | `createMicrophoneSource()` and `createCameraSource()` combine sections 7 to 11: device list, permission state, preference, resilient acquisition, broadcast track.   | Keep         | Done   |
 | MC-02 | A device that fails is deprioritized, and the caller `onDeviceFailure` is also called.                                                                               | Keep         | Done   |
-| SS-01 | `getScreenshare()` gives an `audio` and a `video` broadcast track from one `getDisplayMedia` call.                                                                   | Keep         | Done   |
-| SS-02 | `isSourceEnabled` is shared by audio and video. Default: `false`. The browser prompt shows when the source is enabled and a track has a subscriber.                  | Keep         | Done   |
+| SS-01 | `createScreenShareSource()` gives an `audio` and a `video` broadcast track from one `getDisplayMedia` call.                                                          | Keep         | Done   |
+| SS-02 | `isEnabled` is shared by audio and video. Default: `false`. The browser prompt shows when the source is enabled and a track has a subscriber.                        | Keep         | Done   |
 | SS-03 | When one screen share track ends, the full screen share completes. The source is disabled and the two tracks stop.                                                   | Keep         | Done   |
 | SS-04 | When the user cancels the browser prompt (`NotAllowedError`), the screen share completes without an error.                                                           | Keep         | Done   |
 | SS-05 | When the capture has no audio track, the audio content is the inaudible fallback track.                                                                              | Keep         | Done   |
 | SS-06 | Top-level `startBroadcasting`, `stopBroadcasting`, `toggleBroadcasting` apply to audio and video. Top-level `isBroadcasting$` is `true` when one of them broadcasts. | Keep         | Done   |
-| SS-07 | Options: `audio` and `video` can be `boolean` or `{constraints, options: {broadcasting}}`. `retainIdleTracks` applies to the two tracks.                             | Fix (BUG-28) | Done   |
+| SS-07 | Options: `audio` and `video` can be `boolean` or `{constraints, options: {broadcasting}}`. `keepSourceAlive` applies to the two tracks.                              | Fix (BUG-28) | Done   |
 | SS-08 | After the screen share ends, a new `startBroadcasting()` shows the browser prompt again.                                                                             | Keep         | Done   |
 
 ## 13. Audio sink

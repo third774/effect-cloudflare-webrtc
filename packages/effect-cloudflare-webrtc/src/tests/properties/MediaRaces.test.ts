@@ -10,8 +10,11 @@ import * as TestClock from "effect/testing/TestClock";
 import fc from "fast-check";
 import { expect, it } from "vitest";
 import { DevicePreferences } from "../../effect/client/DevicePreferences";
-import { Camera, Mic } from "../../effect/client/MediaDevice";
-import { Realtime } from "../../effect/client/Realtime";
+import {
+  CameraSource,
+  MicrophoneSource
+} from "../../effect/client/DeviceSource";
+import { RealtimeClient } from "../../effect/client/RealtimeClient";
 import { ControlledOperations } from "../fakes/ControlledOperations";
 import { FakeMediaBackend, makeDevice } from "../fakes/FakeMedia";
 import { FakeMediaStreamTrack } from "../fakes/FakeWebRtc";
@@ -53,7 +56,7 @@ it("publishes the latest caller-owned track after a delayed replacement or recon
           ops,
           env.layer,
           Effect.gen(function* () {
-            const rt = yield* Realtime;
+            const rt = yield* RealtimeClient;
             const scope = yield* Scope.make();
             const source = yield* Queue.unbounded<MediaStreamTrack>();
             const push = yield* rt
@@ -159,7 +162,9 @@ it("discards superseded captures and permission errors, including after scope cl
               fallbackTrack: Stream.concat(Stream.make(fallback), Stream.never)
             };
             const device = yield* (
-              video ? Camera.make(options) : Mic.make(options)
+              video
+                ? CameraSource.make(options)
+                : MicrophoneSource.make(options)
             ).pipe(Scope.provide(scope));
             const seen: string[] = [],
               errors: unknown[] = [];
@@ -249,7 +254,7 @@ it("coalesces competing disconnect signals and ignores late work from retired pe
           ops,
           env.layer,
           Effect.gen(function* () {
-            const rt = yield* Realtime;
+            const rt = yield* RealtimeClient;
             const scope = yield* Scope.make();
             const pull = (trackName: string) =>
               rt
@@ -309,7 +314,7 @@ it("coalesces competing disconnect signals and ignores late work from retired pe
             yield* advance(200);
             yield* TestClock.adjust("6 seconds");
             yield* advance(10);
-            expect((yield* rt.session.get)._tag).toBe("Idle");
+            expect((yield* rt.sessionState.get)._tag).toBe("Idle");
             expect(resources({ env, controls: ops })).toMatchObject({
               peers: [],
               operations: []

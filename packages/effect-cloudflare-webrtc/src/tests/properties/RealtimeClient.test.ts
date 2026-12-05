@@ -1,4 +1,4 @@
-// A model test of `Realtime` on the fake SFU: random sequences of pushes,
+// A model test of `RealtimeClient` on the fake SFU: random sequences of pushes,
 // pulls, closes and waits. The SFU must have one open track for each open
 // push and for each remote track that is pulled (two pulls of a track share
 // it), also when a close comes before the negotiation ends.
@@ -11,7 +11,7 @@ import * as TestClock from "effect/testing/TestClock";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
-import { Realtime } from "../../effect/client/Realtime";
+import { RealtimeClient } from "../../effect/client/RealtimeClient";
 import { FakeMediaStreamTrack } from "../fakes/FakeWebRtc";
 import { advance, eventually, makeTestEnvironment } from "../helpers";
 
@@ -80,7 +80,7 @@ const run = (commands: ReadonlyArray<Command>) => {
   env.sfu.beforeResponse = (request) =>
     request.path.endsWith("/tracks/new") ? wait("sfu") : Effect.void;
   return Effect.gen(function* () {
-    const realtime = yield* Realtime;
+    const realtime = yield* RealtimeClient;
     const items: Item[] = [];
     for (const [step, command] of commands.entries()) {
       switch (command._tag) {
@@ -146,7 +146,7 @@ const run = (commands: ReadonlyArray<Command>) => {
     // The idle time of the session is 5 s.
     yield* TestClock.adjust("6 seconds");
     yield* advance(10);
-    const session = yield* realtime.session.get;
+    const session = yield* realtime.sessionState.get;
     return { blocked, whileOpen, afterClose, session: session._tag };
   }).pipe(
     Effect.provide(env.layer),
@@ -156,7 +156,7 @@ const run = (commands: ReadonlyArray<Command>) => {
   );
 };
 
-describe("Realtime (model)", () => {
+describe("RealtimeClient (model)", () => {
   it("preserves track identities when signaling or SFU responses cross scope closure", async () => {
     const gate = fc.record({
       _tag: fc.constant("Gate" as const),
@@ -227,7 +227,7 @@ it("isolates outstanding operations across peer and ICE failures", async () => {
           });
         };
         await Effect.gen(function* () {
-          const realtime = yield* Realtime;
+          const realtime = yield* RealtimeClient;
           const anchor = yield* Scope.make();
           const pending = yield* Scope.make();
           yield* realtime
@@ -277,7 +277,7 @@ it("isolates outstanding operations across peer and ICE failures", async () => {
             expected.push(push ? "push:pending" : "pull:publisher:pending");
           const recovered = () =>
             Effect.gen(function* () {
-              expect(yield* realtime.session.get).toMatchObject({
+              expect(yield* realtime.sessionState.get).toMatchObject({
                 _tag: "Open",
                 sessionId: "session-1"
               });
@@ -301,7 +301,7 @@ it("isolates outstanding operations across peer and ICE failures", async () => {
           expect(openTracks(env.sfu, "session-1")).toEqual([]);
           yield* TestClock.adjust("6 seconds");
           yield* advance(10);
-          expect((yield* realtime.session.get)._tag).toBe("Idle");
+          expect((yield* realtime.sessionState.get)._tag).toBe("Idle");
         }).pipe(
           Effect.ensuring(Effect.asVoid(gate.open)),
           Effect.provide(env.layer),

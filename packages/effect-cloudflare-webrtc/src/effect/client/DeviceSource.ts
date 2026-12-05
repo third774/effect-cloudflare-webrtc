@@ -4,7 +4,7 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import * as BroadcastTrack from "./BroadcastTrack";
+import { TrackSource } from "./TrackSource";
 import { DevicePreferences } from "./DevicePreferences";
 import { blackVideoTrack, inaudibleAudioTrack } from "./FallbackTracks";
 import { MediaDevices, sameDeviceList } from "./MediaDevices";
@@ -14,13 +14,13 @@ import { identical } from "./internal/identical";
 import { withMicrotaskScheduler } from "./internal/scheduler";
 
 import type * as Scope from "effect/Scope";
-import type { TrackTransform } from "./BroadcastTrack";
+import type { TrackTransform } from "./TrackSource";
 import type { SourceError } from "./Errors";
 import type { PermissionKind, SafePermissionState } from "./MediaDevices";
 import type { Subscribable } from "./Subscribable";
 import type { DeviceReference } from "./internal/devicePriority";
 
-export interface MediaDeviceOptions {
+export interface DeviceSourceOptions {
   /** The broadcast is started at the start. Default: false. */
   readonly broadcasting?: boolean;
   /**
@@ -28,11 +28,11 @@ export interface MediaDeviceOptions {
    * for the microphone (the unmute is immediate), false for the camera (the
    * camera light goes off).
    */
-  readonly retainIdleTrack?: boolean;
+  readonly keepSourceAlive?: boolean;
   /** The source is enabled at the start. Default: true. */
-  readonly activateSource?: boolean;
+  readonly enabled?: boolean;
   readonly constraints?: Omit<MediaTrackConstraints, "deviceId" | "groupId">;
-  readonly transformations?: ReadonlyArray<TrackTransform>;
+  readonly transforms?: ReadonlyArray<TrackTransform>;
   /**
    * The track that is sent while there is no content. Default: an inaudible
    * audio track for the microphone, a black video track for the camera.
@@ -40,13 +40,15 @@ export interface MediaDeviceOptions {
   readonly fallbackTrack?: Stream.Stream<MediaStreamTrack>;
 }
 
-export interface MediaDevice extends BroadcastTrack.BroadcastTrack<SourceError> {
+export interface DeviceSource extends TrackSource<SourceError> {
   readonly permissionState: Subscribable<SafePermissionState>;
   /** The devices of this kind. Use it for a device selector. */
-  readonly devices: Subscribable<ReadonlyArray<MediaDeviceInfo>>;
+  readonly availableDevices: Subscribable<ReadonlyArray<MediaDeviceInfo>>;
   /**
-   * The device of the acquired track. If no track is acquired, the device
-   * that is tried first. `undefined` when there is no device.
+   * Show this device in a device selector. It is the device identified by
+   * the captured track, or the first candidate if there is no match.
+   * It can differ from the saved preference and remains available while
+   * idle. An empty device list gives `undefined`.
    */
   readonly activeDevice: Subscribable<MediaDeviceInfo | undefined>;
   /**
@@ -79,12 +81,12 @@ const makeDevice =
     readonly kind: "audioinput" | "videoinput";
     readonly permission: PermissionKind;
     readonly fallbackTrack: Stream.Stream<MediaStreamTrack>;
-    readonly retainIdleTrack: boolean;
+    readonly keepSourceAlive: boolean;
   }) =>
   (
-    options: MediaDeviceOptions = {}
+    options: DeviceSourceOptions = {}
   ): Effect.Effect<
-    MediaDevice,
+    DeviceSource,
     never,
     Scope.Scope | MediaDevices | DevicePreferences
   > =>
@@ -178,19 +180,19 @@ const makeDevice =
         Stream.provideService(MediaDevices, media)
       );
 
-      const broadcast = yield* BroadcastTrack.make({
+      const broadcast = yield* TrackSource.make({
         contentTrack,
         fallbackTrack: options.fallbackTrack ?? defaults.fallbackTrack,
         broadcasting: options.broadcasting,
-        retainIdleTrack: options.retainIdleTrack ?? defaults.retainIdleTrack,
-        activateSource: options.activateSource,
-        transformations: options.transformations
+        keepSourceAlive: options.keepSourceAlive ?? defaults.keepSourceAlive,
+        enabled: options.enabled,
+        transforms: options.transforms
       });
 
       return {
         ...broadcast,
         permissionState: derived((current) => current.permission),
-        devices: {
+        availableDevices: {
           get: Effect.map(SubscriptionRef.get(state), (current) =>
             Option.getOrElse(current.devices, () => [])
           ),
@@ -212,21 +214,21 @@ const makeDevice =
     });
 
 /** The microphone: device selection, resilient acquisition, mute. */
-export const Mic = {
+export const MicrophoneSource = {
   make: makeDevice({
     kind: "audioinput",
     permission: "microphone",
     fallbackTrack: inaudibleAudioTrack,
-    retainIdleTrack: true
+    keepSourceAlive: true
   })
 };
 
 /** The camera: device selection, resilient acquisition, video on and off. */
-export const Camera = {
+export const CameraSource = {
   make: makeDevice({
     kind: "videoinput",
     permission: "camera",
     fallbackTrack: blackVideoTrack,
-    retainIdleTrack: false
+    keepSourceAlive: false
   })
 };

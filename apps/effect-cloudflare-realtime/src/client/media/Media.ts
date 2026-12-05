@@ -2,12 +2,12 @@ import { type PublishedTracks, speechReportIntervalMillis, type TrackRef } from 
 import { Context, Effect, FiberMap, Layer, Schema, Stream } from "effect"
 import {
   AudioSink,
-  Camera,
-  type MediaDevice as InputDevice,
+  CameraSource,
+  type DeviceSource as InputDevice,
   MediaDevices,
-  Mic,
-  Realtime,
-  Screenshare,
+  MicrophoneSource,
+  RealtimeClient,
+  ScreenShareSource,
   type SourceError,
   type TrackMetadata,
   type TransformFailed
@@ -66,7 +66,7 @@ const describeError = (error: SourceError | TransformFailed): string => {
 }
 
 const select = (device: InputDevice, deviceId: string) =>
-  Effect.flatMap(device.devices.get, (devices) => {
+  Effect.flatMap(device.availableDevices.get, (devices) => {
     const match = devices.find((candidate) => candidate.deviceId === deviceId)
     return match === undefined ? Effect.void : device.setPreferredDevice(match)
   })
@@ -109,13 +109,13 @@ export class Media extends Context.Service<Media, {
   static readonly layer = Layer.effect(
     Media,
     Effect.gen(function*() {
-      const realtime = yield* Realtime
+      const realtime = yield* RealtimeClient
       const mediaDevices = yield* MediaDevices
       // In dev mode, the microphone starts muted, so that tabs on one
       // computer do not send each other echoes.
-      const microphone = yield* Mic.make({ broadcasting: !import.meta.env.DEV })
-      const camera = yield* Camera.make({ broadcasting: true })
-      const screenshare = yield* Screenshare.make({ audio: true })
+      const microphone = yield* MicrophoneSource.make({ broadcasting: !import.meta.env.DEV })
+      const camera = yield* CameraSource.make({ broadcasting: true })
+      const screenshare = yield* ScreenShareSource.make({ audio: true })
       const meter = yield* makeAudioMeter
 
       // The package reports a source as broadcasting only while its broadcast
@@ -130,7 +130,7 @@ export class Media extends Context.Service<Media, {
       ], { concurrency: "unbounded" }).pipe(Stream.runDrain, Effect.forkScoped)
 
       const screensharing = Stream.zipLatestWith(
-        screenshare.isSourceEnabled.changes,
+        screenshare.isEnabled.changes,
         screenshare.video.isBroadcasting.changes,
         (enabled, broadcasting) => enabled && broadcasting
       )
@@ -143,8 +143,8 @@ export class Media extends Context.Service<Media, {
         microphone.isBroadcasting.changes,
         camera.isBroadcasting.changes,
         screensharing,
-        microphone.devices.changes,
-        camera.devices.changes,
+        microphone.availableDevices.changes,
+        camera.availableDevices.changes,
         microphone.activeDevice.changes,
         camera.activeDevice.changes,
         error
@@ -201,7 +201,7 @@ export class Media extends Context.Service<Media, {
       // broadcast is stopped, so it shows speech while the user is muted.
       const localLevels = Stream.switchMap(microphone.localMonitorTrack, meter.levels)
 
-      const mediaConnected = realtime.session.changes.pipe(
+      const mediaConnected = realtime.sessionState.changes.pipe(
         Stream.map((session) => {
           switch (session._tag) {
             case "Idle":
@@ -252,7 +252,7 @@ export class Media extends Context.Service<Media, {
         published,
         setMicrophone: (enabled) => enabled ? microphone.startBroadcasting : microphone.stopBroadcasting,
         setCamera: (enabled) => enabled ? camera.startBroadcasting : camera.stopBroadcasting,
-        setScreenshare: (enabled) => enabled ? screenshare.startBroadcasting : screenshare.disableSource,
+        setScreenshare: (enabled) => enabled ? screenshare.startBroadcasting : screenshare.disable,
         selectMicrophone: (deviceId) => select(microphone, deviceId),
         selectCamera: (deviceId) => select(camera, deviceId),
         speech,
@@ -267,5 +267,5 @@ export class Media extends Context.Service<Media, {
         playAudio
       })
     })
-  ).pipe(Layer.provide(Realtime.layerBrowser()))
+  ).pipe(Layer.provide(RealtimeClient.layerBrowser()))
 }

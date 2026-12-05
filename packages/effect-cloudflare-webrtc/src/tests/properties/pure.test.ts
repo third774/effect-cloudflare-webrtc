@@ -104,7 +104,13 @@ describe("errorAction (property)", () => {
 
 const kind = fc.constantFrom<MediaDeviceKind>("audioinput", "videoinput");
 const label = fc.oneof(
-  fc.constantFrom("", "Built-in", "USB", "Virtual Mic", "iPhone Microphone"),
+  fc.constantFrom(
+    "",
+    "Built-in",
+    "USB",
+    "Virtual MicrophoneSource",
+    "iPhone Microphone"
+  ),
   fc.string({ maxLength: 6 })
 );
 const device = fc

@@ -6,7 +6,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import fc from "fast-check";
 import { expect, it } from "vitest";
-import { Realtime } from "../../effect/client/Realtime";
+import { RealtimeClient } from "../../effect/client/RealtimeClient";
 import { ControlledOperations } from "../fakes/ControlledOperations";
 import { FakeMediaStreamTrack } from "../fakes/FakeWebRtc";
 import {
@@ -27,7 +27,9 @@ const close = (scope: Scope.Closeable) => Scope.close(scope, Exit.void);
 function fixture() {
   const env = makeTestEnvironment();
   const controls = new ControlledOperations();
-  const run = <A>(body: Effect.Effect<A, never, Realtime | Scope.Scope>) =>
+  const run = <A>(
+    body: Effect.Effect<A, never, RealtimeClient | Scope.Scope>
+  ) =>
     body.pipe(
       Effect.ensuring(Effect.sync(() => controls.releaseAll())),
       Effect.provide(env.layer),
@@ -36,8 +38,8 @@ function fixture() {
       Effect.runPromise
     );
   const active = Effect.gen(function* () {
-    const realtime = yield* Realtime;
-    const state = yield* waitForTag(realtime.session.get, "Open", 800);
+    const realtime = yield* RealtimeClient;
+    const state = yield* waitForTag(realtime.sessionState.get, "Open", 800);
     return env.sfu.openTracks(state.sessionId);
   });
   const clean = Effect.gen(function* () {
@@ -45,8 +47,8 @@ function fixture() {
     expect(yield* active).toEqual({ pulls: [], pushes: [] });
     yield* TestClock.adjust("6 seconds");
     yield* advance(10);
-    const realtime = yield* Realtime;
-    expect((yield* realtime.session.get)._tag).toBe("Idle");
+    const realtime = yield* RealtimeClient;
+    expect((yield* realtime.sessionState.get)._tag).toBe("Idle");
   });
   return { ...env, controls, run, active, clean };
 }
@@ -91,7 +93,7 @@ it("shares live pulls across close, reacquire and changing targets", async () =>
           };
         await f.run(
           Effect.gen(function* () {
-            const realtime = yield* Realtime;
+            const realtime = yield* RealtimeClient;
             const join = (target: string) =>
               Effect.gen(function* () {
                 const scope = yield* Scope.make();
@@ -190,7 +192,7 @@ it("recovers queued work after a signaling failure before or after SFU allocatio
         };
         await f.run(
           Effect.gen(function* () {
-            const realtime = yield* Realtime;
+            const realtime = yield* RealtimeClient;
             const first = yield* Scope.make(),
               second = yield* Scope.make();
             const push = () =>
@@ -260,7 +262,7 @@ it("never publishes an abandoned shared track across session replacement", async
             : Effect.void;
         await f.run(
           Effect.gen(function* () {
-            const realtime = yield* Realtime;
+            const realtime = yield* RealtimeClient;
             const scope = yield* Scope.make();
             const targets = yield* Queue.unbounded<ReturnType<typeof remote>>();
             const a = yield* realtime
@@ -349,7 +351,7 @@ it("recovers pushes and pulls when the request or its acknowledgement is lost", 
         };
         await f.run(
           Effect.gen(function* () {
-            const rt = yield* Realtime;
+            const rt = yield* RealtimeClient;
             const scope = yield* Scope.make();
             const consumer = push
               ? yield* rt
@@ -359,7 +361,7 @@ it("recovers pushes and pulls when the request or its acknowledgement is lost", 
                   .pipe(Scope.provide(scope))
               : yield* rt.pull(remote("camera")).pipe(Scope.provide(scope));
             const dispatch = yield* eventually(() => f.controls.pending[0]);
-            const old = yield* waitForTag(rt.session.get, "Open");
+            const old = yield* waitForTag(rt.sessionState.get, "Open");
             const original = f.peerConnections.latest();
             if (replace) original.setConnectionState("failed");
             yield* advance(delay);

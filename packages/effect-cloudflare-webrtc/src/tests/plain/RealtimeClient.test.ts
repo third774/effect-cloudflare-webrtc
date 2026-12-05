@@ -6,7 +6,7 @@ import { FakeMediaStreamTrack } from "../fakes/FakeWebRtc";
 import { makePlainClient, sleep, until } from "./helpers";
 
 import type { LogEntry } from "../../client/logging";
-import type { Realtime } from "../../client/Realtime";
+import type { RealtimeClient } from "../../client/RealtimeClient";
 import type { TrackMetadata } from "../../client/types";
 
 const audio = () => new FakeMediaStreamTrack("audio");
@@ -16,7 +16,7 @@ const remote = (trackName: string): TrackMetadata => ({
   location: "remote"
 });
 
-const clients: Realtime[] = [];
+const clients: RealtimeClient[] = [];
 const client = (...args: Parameters<typeof makePlainClient>) => {
   const made = makePlainClient(...args);
   clients.push(made.realtime);
@@ -27,7 +27,7 @@ afterEach(async () => {
   setLogLevel("warn");
 });
 
-describe("plain createRealtime", () => {
+describe("plain createRealtimeClient", () => {
   it("push gives the metadata as a Readable, and close closes the track", async () => {
     const { sfu, realtime } = client();
     const pushed = realtime.push(audio(), { trackName: "mic" });
@@ -44,7 +44,7 @@ describe("plain createRealtime", () => {
       location: "remote"
     };
     expect(seen).toEqual([undefined, metadata]);
-    expect(realtime.session.get()).toMatchObject({
+    expect(realtime.sessionState.get()).toMatchObject({
       _tag: "Open",
       sessionId: "session-0"
     });

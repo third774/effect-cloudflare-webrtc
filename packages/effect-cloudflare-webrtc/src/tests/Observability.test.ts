@@ -8,7 +8,7 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 
-import { Realtime } from "../effect/client/Realtime";
+import { RealtimeClient } from "../effect/client/RealtimeClient";
 import { resilientTrack } from "../effect/client/ResilientTrack";
 import { FakeMediaBackend, makeDevice } from "./fakes/FakeMedia";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
@@ -16,7 +16,7 @@ import { eventually, makeTestEnvironment, waitForTag } from "./helpers";
 import { makePlainClient, until } from "./plain/helpers";
 
 import type { LogEntry } from "../client/logging";
-import type { Realtime as PlainRealtime } from "../client/Realtime";
+import type { RealtimeClient as PlainRealtime } from "../client/RealtimeClient";
 import type { TrackMetadata } from "../effect/client/TrackMetadata";
 
 const audio = () => new FakeMediaStreamTrack("audio");
@@ -91,7 +91,7 @@ describe("Observability", () => {
     const env = makeTestEnvironment();
     const tracer = makeRecordingTracer();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pushed = yield* realtime.push(Stream.make(audio()), {
         trackName: "mic"
       });
@@ -127,7 +127,7 @@ describe("Observability", () => {
         status: 503,
         body: { errorCode: "temporarily_unavailable_error" }
       });
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pushed = yield* realtime.push(Stream.make(audio()), {
         trackName: "mic"
       });
@@ -152,7 +152,7 @@ describe("Observability", () => {
     const env = makeTestEnvironment();
     const tracer = makeRecordingTracer();
     return Effect.gen(function* () {
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pulled = yield* realtime.pull(remote("camera"));
       yield* waitForTag(pulled.state.get, "Live");
 
@@ -200,7 +200,7 @@ describe("Observability", () => {
         status: 503,
         body: { errorCode: "temporarily_unavailable_error" }
       });
-      const realtime = yield* Realtime;
+      const realtime = yield* RealtimeClient;
       const pushed = yield* realtime.push(Stream.make(audio()), {
         trackName: "mic"
       });

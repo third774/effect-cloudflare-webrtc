@@ -1,6 +1,6 @@
 // The page of the live tests on the plain API. It has the same
 // `window.live` functions as `page.ts`, which uses the Effect API.
-import { createRealtime } from "../src/client/index";
+import { createRealtimeClient } from "../src/client/index";
 import { writable } from "../src/client/Readable";
 
 import type {
@@ -12,7 +12,7 @@ import type {
 } from "../src/client/index";
 import type { LiveApi, PlannedFailure } from "./api";
 
-const realtime = createRealtime({ prefix: "/realtime" });
+const realtime = createRealtimeClient({ prefix: "/realtime" });
 
 const log: string[] = [];
 const note = (message: string) => {
@@ -92,7 +92,7 @@ const describe = (state: { readonly _tag: string; readonly error?: unknown }) =>
   }`;
 
 async function receivedBytes(track: MediaStreamTrack): Promise<number> {
-  const state = realtime.session.get();
+  const state = realtime.sessionState.get();
   if (state._tag !== "Open") return 0;
   const receiver = state.peerConnection
     .getReceivers()
@@ -223,7 +223,7 @@ const live: LiveApi = {
     }),
 
   session: async () => {
-    const state = realtime.session.get();
+    const state = realtime.sessionState.get();
     return {
       tag: state._tag,
       sessionId: state._tag === "Open" ? state.sessionId : undefined,
@@ -236,7 +236,7 @@ const live: LiveApi = {
    * browser sends no event for a local `close()`, so the event is made here.
    */
   killConnection: () => {
-    const state = realtime.session.get();
+    const state = realtime.sessionState.get();
     if (state._tag !== "Open") return false;
     state.peerConnection.close();
     state.peerConnection.dispatchEvent(new Event("connectionstatechange"));

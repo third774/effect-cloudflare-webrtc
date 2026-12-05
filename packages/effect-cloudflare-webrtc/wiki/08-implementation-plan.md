@@ -89,8 +89,8 @@ This checkpoint needs an SFU app (P-2).
 | 9     | `DevicePreferences`       | S    | Preferred and deprioritized devices. `localStorage` layer with tab synchronization. Memory layer. The priority sort.                        | PREF-01 to PREF-10, BUG-24 to BUG-26 |
 | 10    | Resilient track           | M    | The device loop. Health check. Visibility and `mute` checks. No interruption when the best device is active. Shared with a reference count. | ACQ-01 to ACQ-13, BUG-30, Q-13, Q-14 |
 | 11    | Fallback tracks           | S    | The inaudible audio track and the black video track. Browser tests, because the code is only browser API calls.                             | FB-01 to FB-06                       |
-| 12    | Broadcast track           | M    | The two flags. Content or fallback. Monitor track. `retainIdleTrack`. Source errors. Transformations that run one time.                     | BC-01 to BC-14, BUG-27, Q-10         |
-| 13    | Mic, camera, screen share | M    | `Mic.make`, `Camera.make`, `Screenshare.make`.                                                                                              | MC-01, MC-02, SS-01 to SS-08, BUG-28 |
+| 12    | Broadcast track           | M    | The two flags. Content or fallback. Monitor track. `keepSourceAlive`. Source errors. Transformations that run one time.                     | BC-01 to BC-14, BUG-27, Q-10         |
+| 13    | Mic, camera, screen share | M    | `MicrophoneSource.make`, `CameraSource.make`, `ScreenShareSource.make`.                                                                     | MC-01, MC-02, SS-01 to SS-08, BUG-28 |
 | 14    | Audio sink                | S    | `AudioSink.make`. A new track replaces the old track. `isPlaying`.                                                                          | SINK-01 to SINK-06, BUG-29           |
 
 **Checkpoint B: the Effect API is complete.** A copy of
@@ -100,12 +100,12 @@ Safari assumption of spike S-1 is examined with real use.
 
 ### Part 3: plain API, server, release
 
-| Phase | Name                   | Size | Contents                                                                                                                                                                                     | Behaviors and bugs                       |
-| ----- | ---------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| 15    | Plain client           | M    | The internal runtime. `Readable` with `Symbol.observable`. `writable`. `createRealtime`, `push`, `pull`, handles. `getMic`, `getCamera`, `getScreenshare`, `createAudioSink`. `setLogLevel`. | LOG-01, LOG-02, Q-03, Q-15, Q-19         |
-| 16    | React hooks            | S    | `useReadable`, `usePushedTrack`, `usePulledTrack`. A test for React Strict Mode.                                                                                                             | REACT-01 to REACT-03, Q-04               |
-| 17    | Server                 | M    | `routeRealtimeRequest` with a header allowlist, body forwarding, the session token in the response body, the signing secret option, the lock on by default.                                  | SRV-01 to SRV-06, BUG-31 to BUG-33, Q-16 |
-| 18    | Fixtures and documents | M    | `fixtures/partytracks` and `fixtures/video-echo` on the plain API. The live SFU tests of checkpoint A on the plain API. README. Migration guide. Bundle size report.                         | All                                      |
+| Phase | Name                   | Size | Contents                                                                                                                                                                                                                             | Behaviors and bugs                       |
+| ----- | ---------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| 15    | Plain client           | M    | The internal runtime. `Readable` with `Symbol.observable`. `writable`. `createRealtimeClient`, `push`, `pull`, handles. `createMicrophoneSource`, `createCameraSource`, `createScreenShareSource`, `createAudioSink`. `setLogLevel`. | LOG-01, LOG-02, Q-03, Q-15, Q-19         |
+| 16    | React hooks            | S    | `useReadable`, `usePushedTrack`, `usePulledTrack`. A test for React Strict Mode.                                                                                                                                                     | REACT-01 to REACT-03, Q-04               |
+| 17    | Server                 | M    | `routeRealtimeRequest` with a header allowlist, body forwarding, the session token in the response body, the signing secret option, the lock on by default.                                                                          | SRV-01 to SRV-06, BUG-31 to BUG-33, Q-16 |
+| 18    | Fixtures and documents | M    | `fixtures/partytracks` and `fixtures/video-echo` on the plain API. The live SFU tests of checkpoint A on the plain API. README. Migration guide. Bundle size report.                                                                 | All                                      |
 
 **Checkpoint C: your approval.** You use the fixtures and read the README.
 After your approval, the last step replaces the package:
@@ -137,7 +137,7 @@ flowchart LR
   P1 --> P11[11 Fallback tracks]
   P10 --> P12[12 Broadcast track]
   P11 --> P12
-  P12 --> P13[13 Mic, camera, screen share]
+  P12 --> P13[13 MicrophoneSource, camera, screen share]
   P8 --> P14[14 Audio sink]
   A --> B((B))
   P13 --> B
@@ -210,8 +210,8 @@ Decided on 2026-12-02.
 | 9 DevicePreferences          | Done          | `DevicePreferences.ts`, `internal/devicePriority.ts`.                                                                                          |
 | 10 Resilient track           | Done          | `ResilientTrack.ts`. The stream is not shared. The broadcast track shares the acquisition (ACQ-12).                                            |
 | 11 Fallback tracks           | Done          | `FallbackTracks.ts`. Browser tests: `npm run check:browser`.                                                                                   |
-| 12 Broadcast track           | Done          | `BroadcastTrack.ts`.                                                                                                                           |
-| 13 Mic, camera, screen share | Done          | `MediaDevice.ts`, `Screenshare.ts`.                                                                                                            |
+| 12 Broadcast track           | Done          | `TrackSource.ts`.                                                                                                                              |
+| 13 Mic, camera, screen share | Done          | `DeviceSource.ts`, `ScreenShareSource.ts`.                                                                                                     |
 | 14 Audio sink                | Done          | `AudioSink.ts`.                                                                                                                                |
 | Checkpoint B                 | Ready for you | `fixtures/partytracks-effect`. See the list below.                                                                                             |
 | 15 Plain client              | Done          | `src/client`. Tests: `src/tests/plain`.                                                                                                        |

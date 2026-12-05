@@ -1,4 +1,4 @@
-export { Realtime, pullStream, pushStream } from "./Realtime";
+export { RealtimeClient, pullStream, pushStream } from "./RealtimeClient";
 export type {
   PulledTrack,
   PullOptions,
@@ -8,7 +8,7 @@ export type {
   PushState,
   SessionState,
   TransceiverEvent
-} from "./Realtime";
+} from "./RealtimeClient";
 export type {
   ConnectionStats,
   QualityLimitationReason,
@@ -37,12 +37,18 @@ export type { DeviceReference, PreferenceStorage } from "./DevicePreferences";
 export { resilientTrack, trackIsHealthy } from "./ResilientTrack";
 export type { ResilientTrackOptions } from "./ResilientTrack";
 export { blackVideoTrack, inaudibleAudioTrack } from "./FallbackTracks";
-export * as BroadcastTrack from "./BroadcastTrack";
-export type { TrackTransform } from "./BroadcastTrack";
-export { Camera, Mic } from "./MediaDevice";
-export type { MediaDevice, MediaDeviceOptions } from "./MediaDevice";
-export * as Screenshare from "./Screenshare";
-export * as AudioSink from "./AudioSink";
+export { TrackSource } from "./TrackSource";
+export type { TrackSourceOptions, TrackTransform } from "./TrackSource";
+export { CameraSource, MicrophoneSource } from "./DeviceSource";
+export type { DeviceSource, DeviceSourceOptions } from "./DeviceSource";
+export { ScreenShareSource } from "./ScreenShareSource";
+export type {
+  ScreenShareSourceOptions,
+  ScreenShareTrack,
+  ScreenShareTrackOptions
+} from "./ScreenShareSource";
+export { AudioSink } from "./AudioSink";
+export type { AudioSinkElement, AudioSinkOptions } from "./AudioSink";
 export {
   ApiAuthRedirect,
   ApiInvalidResponse,

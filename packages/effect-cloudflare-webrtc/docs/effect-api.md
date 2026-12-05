@@ -14,18 +14,23 @@ the two APIs. Do the steps in the [README](../../../README.md) first.
 
 ## A first program
 
+A single import gives you both the type and the constructor. For example,
+`AudioSink.make(options)` creates an effect that yields an `AudioSink`.
+The same convention applies to `TrackSource` and `ScreenShareSource`.
+Import option types such as `AudioSinkOptions` directly from the same entry point.
+
 ```ts
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import {
   AudioSink,
-  Mic,
-  Realtime
+  MicrophoneSource,
+  RealtimeClient
 } from "effect-cloudflare-webrtc/effect/client";
 
 const program = Effect.gen(function* () {
-  const realtime = yield* Realtime;
-  const mic = yield* Mic.make({ broadcasting: true });
+  const realtime = yield* RealtimeClient;
+  const mic = yield* MicrophoneSource.make({ broadcasting: true });
 
   // Push. The track is published while the scope is open.
   const pushed = yield* realtime.push(mic.broadcastTrack);
@@ -39,7 +44,7 @@ const program = Effect.gen(function* () {
   // Pull, on the computer of a different user. `remoteMic` is a stream of
   // the metadata that the other user sent.
   const pulled = yield* realtime.pull(remoteMic);
-  const sink = yield* AudioSink.make({ audioElement });
+  const sink: AudioSink = yield* AudioSink.make({ audioElement });
   yield* sink.attach(pulled.track);
 
   yield* Effect.never;
@@ -47,7 +52,7 @@ const program = Effect.gen(function* () {
 
 program.pipe(
   Effect.scoped,
-  Effect.provide(Realtime.layerBrowser()),
+  Effect.provide(RealtimeClient.layerBrowser()),
   Effect.runFork
 );
 ```
@@ -60,13 +65,13 @@ microphone and the audio sink stop.
 
 ## Layers
 
-`Realtime.layerBrowser(options)` gives three services:
+`RealtimeClient.layerBrowser(options)` gives three services:
 
-- `Realtime`: the session, push, pull and statistics.
+- `RealtimeClient`: the session, push, pull and statistics.
 - `MediaDevices`: the devices and the media capture of the browser.
-  `Mic.make`, `Camera.make`, `Screenshare.make` and `AudioSink.make` need it.
+  `MicrophoneSource.make`, `CameraSource.make`, `ScreenShareSource.make` and `AudioSink.make` need it.
 - `DevicePreferences`: the device that the user selected, in `localStorage`.
-  `Mic.make` and `Camera.make` need it.
+  `MicrophoneSource.make` and `CameraSource.make` need it.
 
 The options are all optional:
 
@@ -97,10 +102,10 @@ different schedule:
 import * as Schedule from "effect/Schedule";
 import {
   defaultRetrySchedule,
-  Realtime
+  RealtimeClient
 } from "effect-cloudflare-webrtc/effect/client";
 
-const layer = Realtime.layerBrowser({
+const layer = RealtimeClient.layerBrowser({
   // At most 5 retries.
   trackRetry: Schedule.max([defaultRetrySchedule, Schedule.recurs(5)])
 });
@@ -118,7 +123,7 @@ The session starts with the first push or pull. Nothing is sent before that.
 `source` is a `Stream` of tracks. When the stream gives a new track, the
 sender changes to the new track with `replaceTrack`. There is no new
 negotiation, and other users do not pull again. The `broadcastTrack` of
-`Mic`, `Camera` and `Screenshare` is such a stream.
+`MicrophoneSource`, `CameraSource` and `ScreenShareSource` is such a stream.
 
 ```ts
 const pushed =
@@ -205,13 +210,13 @@ const micMetadata = pushStream(mic.broadcastTrack);
 const remoteTracks = pullStream(remoteCamera, { preferredRid: "h" });
 ```
 
-The streams need `Realtime`. They fail when the state becomes `Failed`.
+The streams need `RealtimeClient`. They fail when the state becomes `Failed`.
 Each run is one more push or pull: they are not shared. Use `Stream.share`
 to share one.
 
 ## States
 
-`realtime.session`, `pushed.state` and `pulled.state` are each a
+`realtime.sessionState`, `pushed.state` and `pulled.state` are each a
 `Subscribable`:
 
 ```ts
@@ -271,14 +276,18 @@ earlier.
 
 ## Microphone and camera
 
-`Mic.make(options)` and `Camera.make(options)` give a `MediaDevice` that is
+`MicrophoneSource.make(options)` and `CameraSource.make(options)` give a `DeviceSource` that is
 open while the scope is open:
 
 ```ts
-import { Camera, Mic } from "effect-cloudflare-webrtc/effect/client";
+import {
+  CameraSource,
+  MicrophoneSource
+} from "effect-cloudflare-webrtc/effect/client";
 
-const mic = yield * Mic.make({ constraints: { echoCancellation: true } });
-const camera = yield * Camera.make({ broadcasting: true });
+const mic =
+  yield * MicrophoneSource.make({ constraints: { echoCancellation: true } });
+const camera = yield * CameraSource.make({ broadcasting: true });
 
 yield * mic.toggleBroadcasting; // mute or unmute
 yield * camera.stopBroadcasting; // the camera light goes off
@@ -287,10 +296,10 @@ yield * camera.stopBroadcasting; // the camera light goes off
 | Option            | Default                                    | What it does                                                                |
 | ----------------- | ------------------------------------------ | --------------------------------------------------------------------------- |
 | `broadcasting`    | `false`                                    | Start the broadcast at the start.                                           |
-| `activateSource`  | `true`                                     | Enable the source at the start.                                             |
-| `retainIdleTrack` | `true` for the mic, `false` for the camera | Keep the device acquired while the broadcast is stopped.                    |
+| `enabled`         | `true`                                     | Enable the source at the start.                                             |
+| `keepSourceAlive` | `true` for the mic, `false` for the camera | Keep the device acquired while the broadcast is stopped.                    |
 | `constraints`     | none                                       | `MediaTrackConstraints`, but not `deviceId` and `groupId`.                  |
-| `transformations` | none                                       | Functions that make a new track from the content track, for example a blur. |
+| `transforms`      | none                                       | Functions that make a new track from the content track, for example a blur. |
 | `fallbackTrack`   | silence, or black video                    | The track that is sent while there is no content.                           |
 
 The `broadcastTrack` changes between the content track and the fallback
@@ -298,10 +307,10 @@ track. Push it once, and mute with the broadcast:
 
 - `startBroadcasting`, `stopBroadcasting`, `toggleBroadcasting`: unmute and
   mute. `startBroadcasting` also enables the source.
-- `enableSource`, `disableSource`, `toggleIsSourceEnabled`: while the source
-  is disabled, the device is not acquired. `disableSource` also stops the
+- `enable`, `disable`, `toggleEnabled`: while the source
+  is disabled, the device is not acquired. `disable` also stops the
   broadcast.
-- `isBroadcasting`, `isSourceEnabled`: `Subscribable<boolean>`.
+- `isBroadcasting`, `isEnabled`: `Subscribable<boolean>`.
 - `localMonitorTrack`: the content track also while the broadcast is
   stopped, for a "you talk while you are muted" message.
 - `errors`: a `Stream` of each `DevicesExhausted`, `MediaAccessError` and
@@ -313,8 +322,10 @@ have a consumer. A push is a consumer.
 
 For a device selector:
 
-- `devices`: the devices of this kind, as a `Subscribable`.
-- `activeDevice`: the device of the acquired track.
+- `availableDevices`: the devices of this kind, as a `Subscribable`.
+- `activeDevice`: the device identified by the captured track. If there is no match,
+  this is the first device the source would try, or `undefined` if the list is empty.
+  This can differ from the saved preference and does not indicate whether capture is active.
 - `setPreferredDevice(device)`: use this device. `DevicePreferences` keeps
   the choice. When the device is not available, the other devices are
   tried. When it is available again, it is used.
@@ -324,13 +335,13 @@ For a device selector:
 
 ## Screen share
 
-`Screenshare.make(options)` gives a screen share with an `audio` and a
+`ScreenShareSource.make(options)` gives a screen share with an `audio` and a
 `video` track. Each one has its own `broadcastTrack` to push:
 
 ```ts
-import { Screenshare } from "effect-cloudflare-webrtc/effect/client";
+import { ScreenShareSource } from "effect-cloudflare-webrtc/effect/client";
 
-const screenshare = yield * Screenshare.make({ audio: true });
+const screenshare = yield * ScreenShareSource.make({ audio: true });
 yield * realtime.push(screenshare.video.broadcastTrack);
 yield * realtime.push(screenshare.audio.broadcastTrack);
 
@@ -339,19 +350,19 @@ yield * screenshare.startBroadcasting;
 ```
 
 The source flags are on the screen share, not on each track:
-`isSourceEnabled`, `enableSource`, `disableSource`,
-`toggleIsSourceEnabled`. `isSourceEnabled` becomes `false` when the user
+`isEnabled`, `enable`, `disable`,
+`toggleEnabled`. `isEnabled` becomes `false` when the user
 stops the share in the browser, and when the user cancels the prompt.
 `startBroadcasting`, `stopBroadcasting` and `toggleBroadcasting` are on the
 screen share and on each track.
 
-| Option             | Default                 | What it does                                                                 |
-| ------------------ | ----------------------- | ---------------------------------------------------------------------------- |
-| `activateSource`   | `false`                 | Request the screen at the start.                                             |
-| `retainIdleTracks` | `false`                 | Keep the screen share while the broadcast is stopped.                        |
-| `audio`            | `true`                  | `false` requests no audio. An object gives `constraints` and `broadcasting`. |
-| `video`            | `true`                  | An object gives `constraints` and `broadcasting`.                            |
-| `fallbackTracks`   | silence and black video | `{ audio, video }`: the tracks that are sent while there is no content.      |
+| Option            | Default                 | What it does                                                                 |
+| ----------------- | ----------------------- | ---------------------------------------------------------------------------- |
+| `enabled`         | `false`                 | Request the screen at the start.                                             |
+| `keepSourceAlive` | `false`                 | Keep the screen share while the broadcast is stopped.                        |
+| `audio`           | `true`                  | `false` requests no audio. An object gives `constraints` and `broadcasting`. |
+| `video`           | `true`                  | An object gives `constraints` and `broadcasting`.                            |
+| `fallbackTracks`  | silence and black video | `{ audio, video }`: the tracks that are sent while there is no content.      |
 
 ## Audio sink
 
@@ -376,7 +387,7 @@ yield *
   `SinkError`.
 - `isSinkIdSupported`: `false` in a browser that cannot select the output
   device, for example Safari.
-- `devices`: the audio output devices.
+- `availableDevices`: the audio output devices.
 - `isPlaying`: `false` when the element does not play, for example because
   the browser blocked it. Then call `audioElement.play()` from a click.
 
@@ -454,10 +465,10 @@ or `ApiAuthRedirect`.
   that a pull finds. A new run does not get the transceivers from before.
 - `realtime.history` and `realtime.apiEvents`: the last API requests and
   responses, and each one when it occurs. Use them to debug.
-- `BroadcastTrack.make({ contentTrack, fallbackTrack })`: the mute behavior
-  of `Mic` for your own source, for example a canvas.
+- `TrackSource.make({ contentTrack, fallbackTrack })`: the mute behavior
+  of `MicrophoneSource` for your own source, for example a canvas.
 - `resilientTrack({ kind })`: a stream of tracks of a device that tries the
-  next device when a track does not work. `Mic` and `Camera` use it.
+  next device when a track does not work. `MicrophoneSource` and `CameraSource` use it.
 - `inaudibleAudioTrack` and `blackVideoTrack`: the default fallback tracks.
 - `devices`: the device list of `MediaDevices` as a `Stream`.
 
@@ -469,7 +480,7 @@ layer to export them.
 
 ## Replace the services in tests
 
-`Realtime.layerBrowser` is made from layers that you can replace:
+`RealtimeClient.layerBrowser` is made from layers that you can replace:
 
 | Service             | Browser layer                         | Replacement                                                                        |
 | ------------------- | ------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -478,7 +489,7 @@ layer to export them.
 | `MediaDevices`      | `MediaDevices.layerBrowser`           | `MediaDevices.layerBackend(backend)` with fake devices and tracks.                 |
 | `DevicePreferences` | `DevicePreferences.layerLocalStorage` | `DevicePreferences.layerMemory`, or `DevicePreferences.layerStorage(storage)`.     |
 
-`Realtime.layer(config)` needs only `RealtimeApi` and `PeerConnections`:
+`RealtimeClient.layer(config)` needs only `RealtimeApi` and `PeerConnections`:
 
 ```ts
 import * as Layer from "effect/Layer";
@@ -486,12 +497,12 @@ import {
   DevicePreferences,
   MediaDevices,
   PeerConnections,
-  Realtime,
+  RealtimeClient,
   RealtimeApi
 } from "effect-cloudflare-webrtc/effect/client";
 
 const testLayer = Layer.mergeAll(
-  Realtime.layer({ iceServers: [] }).pipe(
+  RealtimeClient.layer({ iceServers: [] }).pipe(
     Layer.provide(Layer.succeed(RealtimeApi, fakeApi)),
     Layer.provide(Layer.succeed(PeerConnections, fakePeerConnections))
   ),

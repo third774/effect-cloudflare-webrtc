@@ -11,7 +11,7 @@ import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import {
-  Realtime,
+  RealtimeClient,
   PeerConnections,
   RealtimeApi
 } from "../src/effect/client/index";
@@ -29,7 +29,7 @@ const config = { prefix: "/realtime" };
 // The real peer connections, so that the runner can end one.
 const peerConnections: RTCPeerConnection[] = [];
 
-const layer = Realtime.layer(config).pipe(
+const layer = RealtimeClient.layer(config).pipe(
   Layer.provide(
     Layer.succeed(
       PeerConnections,
@@ -130,7 +130,7 @@ const pulls = new Map<
 
 async function receivedBytes(track: MediaStreamTrack): Promise<number> {
   const state = await runtime.runPromise(
-    Effect.flatMap(Realtime, (realtime) => realtime.session.get)
+    Effect.flatMap(RealtimeClient, (realtime) => realtime.sessionState.get)
   );
   if (state._tag !== "Open") return 0;
   const receiver = state.peerConnection
@@ -162,7 +162,7 @@ const live: LiveApi = {
   publish: (trackName: string) =>
     runtime.runPromise(
       Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
         publishScopes.set(trackName, scope);
         const pushed = yield* realtime
@@ -233,7 +233,7 @@ const live: LiveApi = {
   subscribe: (name: string, metadata: TrackMetadata) =>
     runtime.runPromise(
       Effect.gen(function* () {
-        const realtime = yield* Realtime;
+        const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
         const queue = yield* Queue.unbounded<TrackMetadata>();
         yield* Queue.offer(queue, metadata);
@@ -323,7 +323,7 @@ const live: LiveApi = {
 
   stats: (interval: number) =>
     runtime.runPromise(
-      Effect.flatMap(Realtime, (realtime) =>
+      Effect.flatMap(RealtimeClient, (realtime) =>
         realtime
           .stats({ interval: `${interval} millis` })
           .pipe(Stream.runHead, Effect.flatMap(Effect.fromOption))
@@ -333,7 +333,7 @@ const live: LiveApi = {
   session: () =>
     runtime.runPromise(
       Effect.map(
-        Effect.flatMap(Realtime, (realtime) => realtime.session.get),
+        Effect.flatMap(RealtimeClient, (realtime) => realtime.sessionState.get),
         (state) => ({
           tag: state._tag,
           sessionId: state._tag === "Open" ? state.sessionId : undefined,
@@ -356,7 +356,9 @@ const live: LiveApi = {
   },
 
   history: (): Promise<ReadonlyArray<ApiHistoryEntry>> =>
-    runtime.runPromise(Effect.flatMap(Realtime, (realtime) => realtime.history))
+    runtime.runPromise(
+      Effect.flatMap(RealtimeClient, (realtime) => realtime.history)
+    )
 };
 
 window.live = live;

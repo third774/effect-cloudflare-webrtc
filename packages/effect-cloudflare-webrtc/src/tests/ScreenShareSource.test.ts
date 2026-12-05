@@ -2,12 +2,12 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
-import * as Screenshare from "../effect/client/Screenshare";
+import { ScreenShareSource } from "../effect/client/index";
 import { FakeMediaBackend } from "./fakes/FakeMedia";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
 import { advance, eventually, eventuallyEffect } from "./helpers";
 
-import type { ScreenshareOptions } from "../effect/client/Screenshare";
+import type { ScreenShareSourceOptions } from "../effect/client/index";
 
 const collect = <A>(stream: Stream.Stream<A>) =>
   Effect.gen(function* () {
@@ -33,16 +33,19 @@ const fallbackTracks = {
   video: fallback("black")
 };
 
-const start = (options: ScreenshareOptions = {}) =>
+const start = (options: ScreenShareSourceOptions = {}) =>
   Effect.gen(function* () {
-    const screenshare = yield* Screenshare.make({ fallbackTracks, ...options });
+    const screenshare: ScreenShareSource = yield* ScreenShareSource.make({
+      fallbackTracks,
+      ...options
+    });
     const audio = yield* collect(screenshare.audio.broadcastTrack);
     const video = yield* collect(screenshare.video.broadcastTrack);
     yield* eventually(() => audio.length === 1 && video.length === 1);
     return { screenshare, audio, video };
   });
 
-describe("Screenshare", () => {
+describe("ScreenShareSource", () => {
   it.effect(
     "SS-01 SS-02 the audio and the video come from one request, which is made when the broadcast starts",
     () => {
@@ -50,7 +53,7 @@ describe("Screenshare", () => {
       return Effect.gen(function* () {
         const { screenshare, audio, video } = yield* start();
         yield* advance(5);
-        expect(yield* screenshare.isSourceEnabled.get).toBe(false);
+        expect(yield* screenshare.isEnabled.get).toBe(false);
         expect(media.displayMediaCalls).toHaveLength(0);
         expect(labels(audio)).toEqual(["silence"]);
         expect(labels(video)).toEqual(["black"]);
@@ -61,7 +64,7 @@ describe("Screenshare", () => {
         expect(audio[1]?.kind).toBe("audio");
         expect(video[1]?.kind).toBe("video");
         expect(media.tracks).toEqual([video[1], audio[1]]);
-        expect(yield* screenshare.isSourceEnabled.get).toBe(true);
+        expect(yield* screenshare.isEnabled.get).toBe(true);
         expect(yield* screenshare.isBroadcasting.get).toBe(true);
       }).pipe(Effect.provide(media.layer));
     }
@@ -72,7 +75,7 @@ describe("Screenshare", () => {
     () => {
       const media = new FakeMediaBackend();
       return Effect.gen(function* () {
-        yield* start({ activateSource: true });
+        yield* start({ enabled: true });
         yield* advance(5);
         expect(media.displayMediaCalls).toHaveLength(0);
       }).pipe(Effect.provide(media.layer));
@@ -91,7 +94,7 @@ describe("Screenshare", () => {
         yield* eventually(() => audio.length === 3 && video.length === 3);
         expect(labels(audio).at(-1)).toBe("silence");
         expect(labels(video).at(-1)).toBe("black");
-        expect(yield* screenshare.isSourceEnabled.get).toBe(false);
+        expect(yield* screenshare.isEnabled.get).toBe(false);
         expect(yield* screenshare.isBroadcasting.get).toBe(false);
         yield* eventually(() => media.liveTracks().length === 0);
       }).pipe(Effect.provide(media.layer));
@@ -109,7 +112,7 @@ describe("Screenshare", () => {
         yield* screenshare.startBroadcasting;
         yield* eventually(() => media.displayMediaCalls.length === 1);
         yield* advance(5);
-        expect(yield* screenshare.isSourceEnabled.get).toBe(false);
+        expect(yield* screenshare.isEnabled.get).toBe(false);
         expect(errors).toEqual([]);
         expect(labels(video)).toEqual(["black"]);
       }).pipe(Effect.provide(media.layer));
@@ -125,7 +128,7 @@ describe("Screenshare", () => {
       yield* screenshare.startBroadcasting;
       yield* eventually(() => errors.length === 1);
       expect(errors[0]).toMatchObject({ errorName: "InvalidStateError" });
-      expect(yield* screenshare.isSourceEnabled.get).toBe(false);
+      expect(yield* screenshare.isEnabled.get).toBe(false);
     }).pipe(Effect.provide(media.layer));
   });
 
@@ -159,9 +162,9 @@ describe("Screenshare", () => {
         expect(yield* screenshare.video.isBroadcasting.get).toBe(false);
         media.tracks[0]?.end();
         yield* eventuallyEffect(
-          Effect.map(screenshare.isSourceEnabled.get, (enabled) => !enabled)
+          Effect.map(screenshare.isEnabled.get, (enabled) => !enabled)
         );
-        expect(yield* screenshare.isSourceEnabled.get).toBe(false);
+        expect(yield* screenshare.isEnabled.get).toBe(false);
       }).pipe(Effect.provide(media.layer));
     }
   );
@@ -183,7 +186,7 @@ describe("Screenshare", () => {
         yield* screenshare.toggleBroadcasting;
         yield* eventually(() => video.length === 3);
         expect(yield* screenshare.isBroadcasting.get).toBe(false);
-        expect(yield* screenshare.isSourceEnabled.get).toBe(true);
+        expect(yield* screenshare.isEnabled.get).toBe(true);
         yield* eventually(() => media.liveTracks().length === 0);
       }).pipe(Effect.provide(media.layer));
     }
@@ -195,7 +198,7 @@ describe("Screenshare", () => {
       const media = new FakeMediaBackend();
       return Effect.gen(function* () {
         const { audio, video } = yield* start({
-          activateSource: true,
+          enabled: true,
           audio: false,
           video: { constraints: { frameRate: 5 }, broadcasting: true }
         });
@@ -210,18 +213,18 @@ describe("Screenshare", () => {
   );
 
   it.effect(
-    "SS-07 with retainIdleTracks, the screen share stays acquired while the broadcast is stopped",
+    "SS-07 with keepSourceAlive, the screen share stays acquired while the broadcast is stopped",
     () => {
       const media = new FakeMediaBackend();
       return Effect.gen(function* () {
-        const { screenshare, video } = yield* start({ retainIdleTracks: true });
+        const { screenshare, video } = yield* start({ keepSourceAlive: true });
         yield* screenshare.startBroadcasting;
         yield* eventually(() => video.length === 2);
         yield* screenshare.stopBroadcasting;
         yield* eventually(() => video.length === 3);
         yield* advance(5);
         expect(media.liveTracks()).toHaveLength(2);
-        yield* screenshare.disableSource;
+        yield* screenshare.disable;
         yield* eventually(() => media.liveTracks().length === 0);
       }).pipe(Effect.provide(media.layer));
     }
