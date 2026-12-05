@@ -5,6 +5,12 @@ This repository has two workspaces:
 - `apps/effect-cloudflare-realtime`: the video call app. It has a Worker, a Durable Object for each room, and a browser UI.
 - `packages/effect-cloudflare-webrtc`: the WebRTC library that the app uses. The app imports its build (`dist`). After you change the package, run `pnpm build:packages` and restart `pnpm dev`.
 
+## Add a changeset
+
+When a change needs a library release, run `pnpm changeset` from the repository root. Select `effect-cloudflare-webrtc`, choose the version bump and describe the change for library users. Include migration steps for breaking changes. Commit the generated `.changeset/*.md` file with the change.
+
+Skip the changeset for app-only changes and work that needs no library release. Leave version bumps and changelog updates to the automated version PR. For release instructions, see [Publish to npm](packages/effect-cloudflare-webrtc/DEVELOPMENT.md#publish-to-npm).
+
 ## Validate your changes
 
 Do the checks that apply to your change. Report the checks that you did not do.
