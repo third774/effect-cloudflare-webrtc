@@ -49,10 +49,17 @@ npm install ./effect-cloudflare-webrtc-0.0.0.tgz effect
 
 ## Create the SFU app and the TURN key
 
-The server route needs a Realtime SFU app. A TURN key is optional, but
-without it, users behind strict firewalls cannot connect. Create both with
-the [Cloudflare CLI](https://developers.cloudflare.com/cf/) (`cf`). Do not
-use Wrangler or the dashboard.
+The server route needs a Realtime SFU app. A TURN key is optional, but we
+recommend setting one up. When a firewall blocks a browser's direct
+connection to the SFU, a TURN server can relay the media so the user can
+still join the call.
+
+[Cloudflare bills SFU and TURN usage together](https://developers.cloudflare.com/realtime/sfu/pricing/).
+When Cloudflare TURN relays traffic for the Cloudflare SFU, you pay for
+that traffic only once.
+
+Create both with the [Cloudflare CLI](https://developers.cloudflare.com/cf/)
+(`cf`). Do not use Wrangler or the dashboard.
 
 ```sh
 npm install --global cf
