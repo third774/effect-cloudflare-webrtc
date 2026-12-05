@@ -110,8 +110,16 @@ The examples use the plain client API. If your app uses Effect, see the
 ## Server
 
 The browser must not have the SFU app token. The client sends each request
-to a route of your server, and the route adds the token. In a Cloudflare
-Worker:
+to a route on your server, which adds the token.
+
+> [!IMPORTANT]
+> **Your app controls access to this route.** Before calling
+> `routeRealtimeRequest`, check who is making the request and whether
+> they may perform the requested action. The default session lock protects
+> existing sessions, but anyone who can reach an unguarded route can create
+> a session or request TURN credentials if you configured TURN.
+
+This Cloudflare Worker example shows where to add those checks.
 
 ```ts
 import { routeRealtimeRequest } from "effect-cloudflare-webrtc/server";
@@ -127,6 +135,8 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/realtime/")) {
+      // Apply your app's access rules here. Reject unauthorized requests
+      // before passing them to routeRealtimeRequest.
       return routeRealtimeRequest({
         appId: env.SFU_APP_ID,
         token: env.SFU_APP_TOKEN,
@@ -145,8 +155,8 @@ so it works in each framework, for example
 `app.all("/realtime/*", (c) => routeRealtimeRequest({ ..., request: c.req.raw }))`
 in Hono. The route must accept all methods.
 
-- Only the browser that made a session can change it
-  (`lockSessionToInitiator`, on by default). The response of `sessions/new`
+- By default, changing a session requires its session token
+  (`lockSessionToInitiator`). The response of `sessions/new`
   has a `sessionToken`, and the client sends it in the
   `X-RealtimeClient-Session-Token` header. There is no cookie.
 - Only `Content-Type` and `Accept` go to the Realtime API. Add more with
