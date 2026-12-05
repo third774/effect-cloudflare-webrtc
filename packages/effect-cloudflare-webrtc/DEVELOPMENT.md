@@ -10,17 +10,6 @@ The guide to the Effect API is [`docs/effect-api.md`](./docs/effect-api.md).
 Edit it when the Effect API changes. The design, the behavior list, and the
 decisions are in [`wiki/`](./wiki).
 
-## Design philosophy
-
-The plain client and the Effect client share a design goal. Common tasks
-should take little code, and applications with different needs should be
-able to use the same low-level operations.
-
-For example, the microphone source handles device selection and mute.
-The client only needs a track to push. Most calls can push the microphone's
-`broadcastTrack` directly. An application that mixes several microphones
-can push the mixed track just as easily, without wrapping it in a source.
-
 ## Commands
 
 Run these commands in this folder:
