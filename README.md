@@ -1,31 +1,30 @@
 # effect-cloudflare-webrtc
 
-`effect-cloudflare-webrtc` pushes and pulls audio and video tracks with the
-[Cloudflare Realtime SFU](https://developers.cloudflare.com/realtime/sfu/).
-It does the WebRTC negotiation, the reconnects, the device selection with fallbacks, and
-the mute behavior. It is inspired by
-[`partytracks`](https://github.com/cloudflare/partykit/tree/main/packages/partytracks).
+`effect-cloudflare-webrtc` lets browsers send and receive audio and video
+through the [Cloudflare Realtime SFU](https://developers.cloudflare.com/realtime/sfu/).
+It handles WebRTC negotiation, reconnects, device selection with fallbacks, and muting.
 
-This guide uses the plain client API, which works in each application. For
-an application that is built with [Effect](https://effect.website), use the
-[Effect API](#effect-api) instead.
+**Your app decides who sees and hears whom.** You can build a room, a
+one-to-one call, or a broadcast. The library works with individual tracks,
+so you can pull someone's microphone without pulling their camera.
 
-| Entry point                              | For                                                            |
-| ---------------------------------------- | -------------------------------------------------------------- |
-| `effect-cloudflare-webrtc/client`        | The plain client API, for applications that do not use Effect. |
-| `effect-cloudflare-webrtc/react`         | React hooks for the plain client API.                          |
-| `effect-cloudflare-webrtc/server`        | The route that adds the SFU app token.                         |
-| `effect-cloudflare-webrtc/effect/client` | The Effect API, for applications that are built with Effect.   |
+For example, here's how Bob watches Alice's camera.
 
-An application has two parts:
+```mermaid
+flowchart LR
+    A["Alice's browser"] -->|Push video| S["Cloudflare Realtime SFU"]
+    S -->|Video Bob pulls| B["Bob's browser"]
+    A -.->|Track metadata| D["Your app"]
+    D -.->|Track metadata| B
+```
 
-1. A server route, for example in a Cloudflare Worker, that sends the
-   requests of the browser to the Realtime API with the SFU app token.
-2. The client in the browser, which pushes the local tracks and pulls the
-   tracks of the other users.
-
-The library does not send the track metadata from one user to another. Use
-your own channel for this, for example a WebSocket or a Durable Object.
+- **Media** flows through the SFU. Alice pushes her camera track once,
+  even if many people watch.
+- **Track discovery** belongs to your app. Pass the track metadata to Bob
+  over a channel you choose, such as a WebSocket. Bob's client uses that
+  metadata to pull the video.
+- **SFU API requests** go through a server route the package provides.
+  Mount it in your app to keep the SFU token on the server.
 
 ## Install
 
@@ -84,6 +83,18 @@ cut -d= -f1 .dev.vars   # shows only the names
   [Select an account](https://developers.cloudflare.com/cf/get-started/#select-an-account).
 - A coding agent finds other `cf` commands with `cf cli search "<task>"`.
   See [Use cf with coding agents](https://developers.cloudflare.com/cf/agents/).
+
+## Package entry points
+
+The examples use the plain client API. If your app uses Effect, see the
+[Effect API](#effect-api).
+
+| Entry point                              | For                                                            |
+| ---------------------------------------- | -------------------------------------------------------------- |
+| `effect-cloudflare-webrtc/client`        | The plain client API, for applications that do not use Effect. |
+| `effect-cloudflare-webrtc/react`         | React hooks for the plain client API.                          |
+| `effect-cloudflare-webrtc/server`        | The route that adds the SFU app token.                         |
+| `effect-cloudflare-webrtc/effect/client` | The Effect API, for applications that are built with Effect.   |
 
 ## Server
 
@@ -340,6 +351,9 @@ microphone, the camera, the screen share, the audio sink, the statistics,
 the typed errors, and how to replace the services in tests.
 
 ## This repository
+
+This library is inspired by
+[`partytracks`](https://github.com/cloudflare/partykit/tree/main/packages/partytracks).
 
 | Folder                                                                     | What it is                                                                                                                                                              |
 | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
