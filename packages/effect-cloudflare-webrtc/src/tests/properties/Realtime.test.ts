@@ -4,6 +4,7 @@
 // it), also when a close comes before the negotiation ends.
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Latch from "effect/Latch";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -12,11 +13,16 @@ import { describe, expect, it } from "vitest";
 
 import { Realtime } from "../../effect/client/Realtime";
 import { FakeMediaStreamTrack } from "../fakes/FakeWebRtc";
-import { advance, makeTestEnvironment } from "../helpers";
+import { advance, eventually, makeTestEnvironment } from "../helpers";
 
 import type { FakeSfu } from "../fakes/FakeSfu";
 
 type Command =
+  | {
+      readonly _tag: "Gate";
+      readonly target: "rtc" | "sfu";
+      readonly hold: boolean;
+    }
   | { readonly _tag: "Push" }
   | { readonly _tag: "Pull"; readonly trackName: string }
   | { readonly _tag: "Close"; readonly index: number }
@@ -33,39 +39,56 @@ const command: fc.Arbitrary<Command> = fc.oneof(
     .map((millis) => ({ _tag: "Wait", millis }) as const)
 );
 
-/** The tracks that the SFU has open, in each session. */
-const openTracks = (sfu: FakeSfu) =>
-  [...sfu.sessions.values()].reduce(
-    (count, session) =>
-      count +
-      [...session.pushed.keys(), ...session.pulled.keys()].filter(
-        (mid) => !session.closed.includes(mid)
-      ).length,
-    0
-  );
-
+const openTracks = (sfu: FakeSfu, sessionId?: string) =>
+  [...sfu.sessions]
+    .filter(([id]) => sessionId === undefined || id === sessionId)
+    .map(([, session]) => session)
+    .flatMap((session) => [
+      ...[...session.pushed]
+        .filter(([mid]) => !session.closed.includes(mid))
+        .map(([, name]) => "push:" + name),
+      ...[...session.pulled]
+        .filter(([mid]) => !session.closed.includes(mid))
+        .map(([, track]) => "pull:" + track.sessionId + ":" + track.trackName)
+    ])
+    .sort();
 interface Item {
   readonly scope: Scope.Closeable;
-  /** The remote track name of a pull. */
-  readonly pulled: string | undefined;
+  readonly identity: string;
   open: boolean;
 }
 
 /** The tracks that the SFU must have open for these items. */
 const expectedTracks = (items: ReadonlyArray<Item>) => {
   const open = items.filter((item) => item.open);
-  const pushes = open.filter((item) => item.pulled === undefined).length;
-  const pulls = new Set(open.flatMap((item) => item.pulled ?? [])).size;
-  return pushes + pulls;
+  return [...new Set(open.map((item) => item.identity))].sort();
 };
 
 const run = (commands: ReadonlyArray<Command>) => {
   const env = makeTestEnvironment();
+  const gates = { rtc: Latch.makeUnsafe(true), sfu: Latch.makeUnsafe(true) };
+  const blocked = new Set<string>();
+  const wait = (target: keyof typeof gates) =>
+    Effect.suspend(() => {
+      if (!gates[target].isOpen()) blocked.add(target);
+      return gates[target].await;
+    });
+  env.peerConnections.configure = (pc) => {
+    pc.beforeOperation = () => Effect.runPromise(wait("rtc"));
+  };
+  // Hold the reply after the SFU has allocated tracks, so cancellation must clean them up.
+  env.sfu.beforeResponse = (request) =>
+    request.path.endsWith("/tracks/new") ? wait("sfu") : Effect.void;
   return Effect.gen(function* () {
     const realtime = yield* Realtime;
     const items: Item[] = [];
     for (const [step, command] of commands.entries()) {
       switch (command._tag) {
+        case "Gate": {
+          const gate = gates[command.target];
+          yield* command.hold ? gate.close : gate.open;
+          break;
+        }
         case "Push": {
           const scope = yield* Scope.make();
           yield* realtime
@@ -73,7 +96,11 @@ const run = (commands: ReadonlyArray<Command>) => {
               trackName: `track-${step}`
             })
             .pipe(Scope.provide(scope));
-          items.push({ scope, pulled: undefined, open: true });
+          items.push({
+            scope,
+            identity: `push:track-${step}`,
+            open: true
+          });
           break;
         }
         case "Pull": {
@@ -85,7 +112,11 @@ const run = (commands: ReadonlyArray<Command>) => {
               location: "remote"
             })
             .pipe(Scope.provide(scope));
-          items.push({ scope, pulled: command.trackName, open: true });
+          items.push({
+            scope,
+            identity: "pull:publisher:" + command.trackName,
+            open: true
+          });
           break;
         }
         case "Close": {
@@ -100,6 +131,8 @@ const run = (commands: ReadonlyArray<Command>) => {
           break;
       }
     }
+    yield* gates.rtc.open;
+    yield* gates.sfu.open;
     yield* advance(300);
     const whileOpen = {
       sfu: openTracks(env.sfu),
@@ -114,7 +147,7 @@ const run = (commands: ReadonlyArray<Command>) => {
     yield* TestClock.adjust("6 seconds");
     yield* advance(10);
     const session = yield* realtime.session.get;
-    return { whileOpen, afterClose, session: session._tag };
+    return { blocked, whileOpen, afterClose, session: session._tag };
   }).pipe(
     Effect.provide(env.layer),
     Effect.provide(TestClock.layer()),
@@ -124,14 +157,43 @@ const run = (commands: ReadonlyArray<Command>) => {
 };
 
 describe("Realtime (model)", () => {
+  it("preserves track identities when signaling or SFU responses cross scope closure", async () => {
+    const gate = fc.record({
+      _tag: fc.constant("Gate" as const),
+      target: fc.constantFrom("rtc" as const, "sfu" as const),
+      hold: fc.boolean()
+    });
+    await fc.assert(
+      fc.asyncProperty(
+        gate,
+        fc.boolean(),
+        fc.array(fc.oneof(command, gate), { maxLength: 10 }),
+        async (first, push, rest) => {
+          const result = await run([
+            { ...first, hold: true },
+            push ? { _tag: "Push" } : { _tag: "Pull", trackName: "camera" },
+            { _tag: "Wait", millis: 50 },
+            ...rest,
+            { _tag: "Close", index: 0 }
+          ]);
+          expect(result.blocked.has(first.target)).toBe(true);
+          expect(result.whileOpen.sfu).toEqual(result.whileOpen.expected);
+          expect(result.afterClose).toEqual([]);
+          expect(result.session).toBe("Idle");
+        }
+      ),
+      { numRuns: 100 }
+    );
+  }, 120_000);
+
   it("the SFU has one open track for each open push and each pulled track, and none after the last close", async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.array(command, { minLength: 1, maxLength: 10 }),
         async (commands) => {
           const result = await run(commands);
-          expect(result.whileOpen.sfu).toBe(result.whileOpen.expected);
-          expect(result.afterClose).toBe(0);
+          expect(result.whileOpen.sfu).toEqual(result.whileOpen.expected);
+          expect(result.afterClose).toEqual([]);
           expect(result.session).toBe("Idle");
         }
       ),
@@ -139,3 +201,116 @@ describe("Realtime (model)", () => {
     );
   }, 120_000);
 });
+
+// The fake SFU retains abandoned sessions indefinitely. Only the replacement
+// owns live subscriptions. A late completion must leave both sessions alone.
+it("isolates outstanding operations across peer and ICE failures", async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      fc.record({
+        failure: fc.constantFrom("peer", "ice"),
+        boundary: fc.constantFrom("rtc", "sfu"),
+        push: fc.boolean(),
+        closePending: fc.boolean(),
+        release: fc.constantFrom("during-backoff", "after-recovery"),
+        delay: fc.integer({ min: 0, max: 180 })
+      }),
+      async ({ failure, boundary, push, closePending, release, delay }) => {
+        const env = makeTestEnvironment();
+        const gate = Latch.makeUnsafe(false);
+        let entered = false,
+          finished = false;
+        const hold = () => {
+          entered = true;
+          return Effect.runPromise(gate.await).then(() => {
+            finished = true;
+          });
+        };
+        await Effect.gen(function* () {
+          const realtime = yield* Realtime;
+          const anchor = yield* Scope.make();
+          const pending = yield* Scope.make();
+          yield* realtime
+            .pull({
+              location: "remote",
+              sessionId: "publisher",
+              trackName: "anchor"
+            })
+            .pipe(Scope.provide(anchor));
+          yield* advance(80);
+          const old = env.peerConnections.latest();
+          expect(old.connectionState).toBe("connected");
+          if (boundary === "rtc") old.beforeOperation = hold;
+          else
+            env.sfu.beforeResponse = (request) =>
+              request.path === "/sessions/session-0/tracks/new"
+                ? Effect.promise(hold)
+                : Effect.void;
+          if (push)
+            yield* realtime
+              .push(Stream.make(new FakeMediaStreamTrack("audio")), {
+                trackName: "pending"
+              })
+              .pipe(Scope.provide(pending));
+          else
+            yield* realtime
+              .pull({
+                location: "remote",
+                sessionId: "publisher",
+                trackName: "pending"
+              })
+              .pipe(Scope.provide(pending));
+          yield* eventually(() => entered);
+          if (failure === "peer") old.setConnectionState("failed");
+          else old.setIceConnectionState("failed");
+          yield* eventually(() => old.connectionState === "closed");
+          if (closePending) yield* Scope.close(pending, Exit.void);
+          const abandoned = openTracks(env.sfu, "session-0");
+          const operations = [...old.operations];
+          if (release === "during-backoff") {
+            yield* advance(delay);
+            yield* gate.open;
+          }
+          yield* advance(400);
+          const expected = ["pull:publisher:anchor"];
+          if (!closePending)
+            expected.push(push ? "push:pending" : "pull:publisher:pending");
+          const recovered = () =>
+            Effect.gen(function* () {
+              expect(yield* realtime.session.get).toMatchObject({
+                _tag: "Open",
+                sessionId: "session-1"
+              });
+              expect(env.peerConnections.created).toHaveLength(2);
+              expect(env.peerConnections.latest().signalingState).toBe(
+                "stable"
+              );
+              expect(openTracks(env.sfu, "session-1")).toEqual(expected.sort());
+            });
+          yield* recovered();
+          if (release === "after-recovery") yield* advance(delay);
+          yield* gate.open;
+          yield* eventually(() => finished);
+          yield* advance(100);
+          yield* recovered();
+          expect(old.operations).toEqual(operations);
+          expect(openTracks(env.sfu, "session-0")).toEqual(abandoned);
+          if (!closePending) yield* Scope.close(pending, Exit.void);
+          yield* Scope.close(anchor, Exit.void);
+          yield* advance(300);
+          expect(openTracks(env.sfu, "session-1")).toEqual([]);
+          yield* TestClock.adjust("6 seconds");
+          yield* advance(10);
+          expect((yield* realtime.session.get)._tag).toBe("Idle");
+        }).pipe(
+          Effect.ensuring(Effect.asVoid(gate.open)),
+          Effect.provide(env.layer),
+          Effect.provide(TestClock.layer()),
+          Effect.scoped,
+          Effect.runPromise
+        );
+      }
+    ),
+    { numRuns: 64 }
+  );
+}, 120_000);

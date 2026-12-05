@@ -691,13 +691,9 @@ const make = (config?: RealtimeConfig) =>
         const pendingRid = yield* Ref.make(options.preferredRid);
         const currentRidKey = yield* Ref.make(Option.none<string>());
         const ridLock = yield* Semaphore.make(1);
-        const live = yield* Ref.make(
-          Option.none<{
-            readonly session: ActiveSession;
-            readonly metadata: TrackMetadata;
-            readonly mid: string;
-          }>()
-        );
+        const updateLive = yield* Ref.make<
+          Effect.Effect<void, ApiError | TrackError>
+        >(Effect.void);
         const attempts = yield* Ref.make(0);
         const setState = (next: PullState<E>) =>
           SubscriptionRef.set(state, next);
@@ -734,11 +730,11 @@ const make = (config?: RealtimeConfig) =>
             yield* setState({ _tag: "Negotiating", metadata: target });
             yield* ridLock.withPermit(useRid(target));
             const key = ridKey(target);
-            const sentRid = yield* readRid(key);
-            const { mid, track, transceiver } = yield* session.pull({
+            const requestedRid = yield* readRid(key);
+            const { mid, track, transceiver, syncRid } = yield* session.pull({
               sessionId: target.sessionId,
               trackName: target.trackName,
-              preferredRid: sentRid
+              preferredRid: requestedRid
             });
             yield* Effect.annotateCurrentSpan({ mid });
             yield* registerStats(session.peerConnection, {
@@ -748,35 +744,19 @@ const make = (config?: RealtimeConfig) =>
             });
             yield* ridLock.withPermit(
               Effect.gen(function* () {
+                const desired = readRid(key);
                 yield* Effect.acquireRelease(
-                  Ref.set(
-                    live,
-                    Option.some({ session, metadata: target, mid })
-                  ),
-                  () => Ref.set(live, Option.none())
+                  Ref.set(updateLive, syncRid(desired, true)),
+                  () => Ref.set(updateLive, Effect.void)
                 );
-                // A setter that came during the negotiation changed the
-                // shared value that the request did not have.
-                const newest = yield* readRid(key);
-                if (newest !== sentRid) {
-                  yield* session.negotiator
-                    .update({
-                      sessionId: target.sessionId,
-                      trackName: target.trackName,
-                      preferredRid: newest,
-                      mid
-                    })
-                    .pipe(
-                      Effect.catch((error) =>
-                        Effect.logWarning(
-                          "The simulcast layer was not applied",
-                          error
-                        ).pipe(
-                          Effect.annotateLogs({ trackName: target.trackName })
-                        )
-                      )
-                    );
-                }
+                yield* syncRid(desired, false).pipe(
+                  Effect.catch((error) =>
+                    Effect.logWarning(
+                      "The simulcast layer was not applied",
+                      error
+                    ).pipe(Effect.annotateLogs({ trackName: target.trackName }))
+                  )
+                );
               })
             );
             yield* Ref.set(attempts, 0);
@@ -903,22 +883,18 @@ const make = (config?: RealtimeConfig) =>
             Stream.map((s) => s.track)
           ),
           setPreferredRid: (rid) =>
-            ridLock.withPermit(
-              Effect.gen(function* () {
-                yield* Ref.set(pendingRid, rid);
-                const key = yield* Ref.get(currentRidKey);
-                if (Option.isSome(key)) yield* writeRid(key.value, rid);
-                const current = yield* Ref.get(live);
-                if (Option.isNone(current)) return;
-                const { session, metadata: target, mid } = current.value;
-                yield* session.negotiator.update({
-                  sessionId: target.sessionId,
-                  trackName: target.trackName,
-                  preferredRid: rid,
-                  mid
-                });
-              })
-            )
+            ridLock
+              .withPermit(
+                Effect.gen(function* () {
+                  yield* Ref.set(pendingRid, rid);
+                  const key = yield* Ref.get(currentRidKey);
+                  if (Option.isSome(key)) yield* writeRid(key.value, rid);
+                  return yield* Ref.get(updateLive);
+                })
+                // Only protect the preference and choice of target. Waiting for an
+                // old session's HTTP reply must not block a replacement pull.
+              )
+              .pipe(Effect.flatten)
         };
       });
 

@@ -54,6 +54,7 @@ interface FakeSession {
   nextMid: number;
   readonly pushed: Map<string, string>;
   readonly pulled: Map<string, { sessionId: string; trackName: string }>;
+  readonly preferredRids: Map<string, string>;
   readonly closed: string[];
 }
 
@@ -87,6 +88,8 @@ const heldJsonBody = (
 };
 
 export class FakeSfu {
+  beforeResponse: (request: RecordedRequest) => Effect.Effect<void> = () =>
+    Effect.void;
   readonly requests: RecordedRequest[] = [];
   readonly sessions = new Map<string, FakeSession>();
   /** When set, `sessions/new` returns it as `sessionToken`. */
@@ -157,6 +160,7 @@ export class FakeSfu {
         nextMid: 0,
         pushed: new Map(),
         pulled: new Map(),
+        preferredRids: new Map(),
         closed: []
       });
       return {
@@ -211,6 +215,9 @@ export class FakeSfu {
         if (error !== undefined) return { trackName, sessionId, ...error };
         const mid = String(session.nextMid++);
         session.pulled.set(mid, { sessionId, trackName });
+        const rid = stringField(field(track, "simulcast"), "preferredRid");
+        // New pulls omit simulcast when there is no preference. Updates clear it with "".
+        session.preferredRids.set(mid, rid ?? "");
         receive.push({ mid, kind: this.trackKinds.get(trackName) ?? "video" });
         return { trackName, sessionId, mid };
       });
@@ -233,6 +240,17 @@ export class FakeSfu {
       return { status: 200, body: {} };
     }
     if (request.path.endsWith("/tracks/update")) {
+      for (const track of tracks) {
+        const mid = stringField(track, "mid");
+        const rid = stringField(field(track, "simulcast"), "preferredRid");
+        if (
+          mid !== undefined &&
+          rid !== undefined &&
+          session.pulled.has(mid) &&
+          !session.closed.includes(mid)
+        )
+          session.preferredRids.set(mid, rid);
+      }
       return {
         status: 200,
         body: {
@@ -244,6 +262,7 @@ export class FakeSfu {
     if (request.path.endsWith("/tracks/close")) {
       const mids = tracks.flatMap((track) => stringField(track, "mid") ?? []);
       session.closed.push(...mids);
+      for (const mid of mids) session.preferredRids.delete(mid);
       // A close with `force` has no offer, and thus no answer.
       const forced = field(request.body, "force") === true;
       return {
@@ -327,7 +346,8 @@ export class FakeSfu {
           )
         );
       }
-      return Effect.succeed(
+      return Effect.as(
+        this.beforeResponse(request),
         HttpClientResponse.fromWeb(
           httpRequest,
           "text" in response

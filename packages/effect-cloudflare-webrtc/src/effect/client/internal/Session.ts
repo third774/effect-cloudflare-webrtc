@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -9,6 +10,7 @@ import * as Queue from "effect/Queue";
 import * as RcMap from "effect/RcMap";
 import * as RcRef from "effect/RcRef";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { PeerConnectionFailed } from "../Errors";
@@ -24,10 +26,18 @@ import type {
   ApiError,
   PeerConnectionFailedReason,
   PullError,
-  SessionError
+  SessionError,
+  TrackError
 } from "../Errors";
 import type { PullTrackRequest, SessionAuth } from "../RealtimeApi";
 import type { Negotiator, PullResult, TransceiverEvent } from "./Negotiator";
+
+interface SharedPull extends PullResult {
+  readonly syncRid: (
+    desired: Effect.Effect<string | undefined>,
+    force: boolean
+  ) => Effect.Effect<void, ApiError | TrackError>;
+}
 
 /** One peer connection and its SFU session. They are replaced together. */
 export interface ActiveSession {
@@ -40,7 +50,7 @@ export interface ActiveSession {
    */
   readonly pull: (
     input: PullTrackRequest
-  ) => Effect.Effect<PullResult, PullError, Scope.Scope>;
+  ) => Effect.Effect<SharedPull, PullError, Scope.Scope>;
   /** Asks for a new session. */
   readonly fail: (error: SessionError) => Effect.Effect<void>;
 }
@@ -179,7 +189,42 @@ export const makeSessionManager = (
       // The key of a pull is the track. The first pull of a key supplies the
       // request, which also has the first simulcast layer.
       const pulls = yield* RcMap.make({
-        lookup: (key: PullKey) => negotiator.pull(key.input)
+        lookup: (key: PullKey) =>
+          Effect.gen(function* () {
+            const result = yield* negotiator.pull(key.input);
+            // Only the first borrower sent tracks/new. Keep its acknowledged RID
+            // with the shared transceiver even if that borrower leaves mid-request.
+            let applied: string | undefined = key.input.preferredRid ?? "";
+            let retired = false;
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                retired = true;
+              })
+            );
+            const updates = yield* Semaphore.make(1);
+            const syncRid: SharedPull["syncRid"] = (desired, force) =>
+              updates.withPermit(
+                Effect.gen(function* () {
+                  if (
+                    retired ||
+                    Deferred.isDoneUnsafe(failed) ||
+                    peerConnection.signalingState === "closed"
+                  )
+                    return;
+                  const preferredRid = (yield* desired) ?? "";
+                  if (!force && preferredRid === applied) return;
+                  // An interrupted update may already have reached the SFU.
+                  applied = undefined;
+                  yield* negotiator.update({
+                    ...key.input,
+                    mid: result.mid,
+                    preferredRid
+                  });
+                  applied = preferredRid;
+                })
+              );
+            return { ...result, syncRid };
+          })
       });
 
       const session: ActiveSession = {
@@ -187,7 +232,17 @@ export const makeSessionManager = (
         peerConnection,
         fail,
         negotiator,
-        pull: (input) => RcMap.get(pulls, new PullKey(input))
+        pull: (input) =>
+          RcMap.get(pulls, new PullKey(input)).pipe(
+            // Closing the failed session interrupts in-flight shared lookups before
+            // the supervisor publishes Reconnecting. Keep the subscriber alive until
+            // switchMap cancels this attempt and starts the next one.
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) && Deferred.isDoneUnsafe(failed)
+                ? Effect.never
+                : Effect.failCause(cause)
+            )
+          )
       };
 
       // The listeners are added synchronously, so that no event is lost.

@@ -202,6 +202,7 @@ export class FakeMediaBackend {
     return track;
   }
 
+  beforeCapture?: (device: MediaDeviceInfo) => Promise<void>;
   private getUserMedia(
     constraints: MediaStreamConstraints
   ): Effect.Effect<MediaStream, MediaAccessError> {
@@ -221,6 +222,16 @@ export class FakeMediaBackend {
       if (device === undefined) {
         return yield* mediaError("getUserMedia", "NotFoundError");
       }
+      const capture = this.beforeCapture;
+      if (capture)
+        yield* Effect.tryPromise({
+          try: () => capture(device),
+          catch: (error) =>
+            mediaError(
+              "getUserMedia",
+              error instanceof Error ? error.name : "UnknownError"
+            )
+        });
       const failure = this.failures.get(device.deviceId);
       if (failure !== undefined) {
         return yield* mediaError("getUserMedia", failure);
