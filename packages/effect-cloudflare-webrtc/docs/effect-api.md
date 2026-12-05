@@ -69,6 +69,8 @@ const program = Effect.gen(function* () {
   const realtime = yield* RealtimeClient;
   const mic = yield* MicrophoneSource.make({ broadcasting: true });
 
+  yield* mic.acquire;
+
   // Push. The track is published while the scope is open.
   const pushed = yield* realtime.push(mic.broadcastTrack);
 
@@ -106,9 +108,9 @@ microphone and the audio sink stop.
 
 - `RealtimeClient`: the session, push, pull and statistics.
 - `MediaDevices`: the devices and the media capture of the browser.
-  `MicrophoneSource.make`, `CameraSource.make`, `ScreenShareSource.make` and `AudioSink.make` need it.
+  `MediaSources.make`, `MicrophoneSource.make`, `CameraSource.make`, `ScreenShareSource.make` and `AudioSink.make` need it.
 - `DevicePreferences`: the device that the user selected, in `localStorage`.
-  `MicrophoneSource.make` and `CameraSource.make` need it.
+  `MediaSources.make`, `MicrophoneSource.make` and `CameraSource.make` need it.
 
 The options are all optional:
 
@@ -313,49 +315,68 @@ earlier.
 
 ## Microphone and camera
 
-`MicrophoneSource.make(options)` and `CameraSource.make(options)` give a `DeviceSource` that is
-open while the scope is open:
+Construct sources and subscribe freely before the user chooses to capture.
+Run `media.acquire` in the button handler. When both devices are idle, it requests
+them together and waits for usable tracks. Handle failure in that handler.
+The browser decides how to present permission prompts.
 
 ```ts
-import {
-  CameraSource,
-  MicrophoneSource
-} from "effect-cloudflare-webrtc/effect/client";
+import { Effect } from "effect";
+import { MediaSources } from "effect-cloudflare-webrtc/effect/client";
 
-const mic =
-  yield * MicrophoneSource.make({ constraints: { echoCancellation: true } });
-const camera = yield * CameraSource.make({ broadcasting: true });
+const makeControls = Effect.gen(function* () {
+  const media = yield* MediaSources.make({
+    microphone: { constraints: { echoCancellation: true } },
+    camera: { broadcasting: true }
+  });
 
-yield * mic.toggleBroadcasting; // mute or unmute
-yield * camera.stopBroadcasting; // the camera light goes off
+  // Run these effects from the corresponding buttons while the scope is open.
+  return {
+    setUpBoth: media.acquire,
+    unmute: media.microphone.startBroadcasting,
+    mute: media.microphone.stopBroadcasting,
+    cameraOn: media.camera.startBroadcasting,
+    cameraOff: media.camera.release,
+    releaseBoth: media.release
+  };
+});
 ```
 
-| Option            | Default                                    | What it does                                                                |
-| ----------------- | ------------------------------------------ | --------------------------------------------------------------------------- |
-| `broadcasting`    | `false`                                    | Start the broadcast at the start.                                           |
-| `enabled`         | `true`                                     | Enable the source at the start.                                             |
-| `keepSourceAlive` | `true` for the mic, `false` for the camera | Keep the device acquired while the broadcast is stopped.                    |
-| `constraints`     | none                                       | `MediaTrackConstraints`, but not `deviceId` and `groupId`.                  |
-| `transforms`      | none                                       | Functions that make a new track from the content track, for example a blur. |
-| `fallbackTrack`   | silence, or black video                    | The track that is sent while there is no content.                           |
+For one device, run `media.microphone.acquire` or `media.camera.acquire` independently.
+Standalone `MicrophoneSource.make` and `CameraSource.make` have the same lifecycle.
+Capture lasts until release, failure, or scope closure, even without subscribers.
+Releasing preserves the broadcast preference. Each device accepts these options.
+
+| Option          | Default                 | What it does                                                                |
+| --------------- | ----------------------- | --------------------------------------------------------------------------- |
+| `broadcasting`  | `false`                 | Send the captured track when acquired.                                      |
+| `constraints`   | none                    | `MediaTrackConstraints`, but not `deviceId` and `groupId`.                  |
+| `transforms`    | none                    | Functions that make a new track from the content track, for example a blur. |
+| `fallbackTrack` | silence, or black video | The track that is sent while there is no content.                           |
 
 The `broadcastTrack` changes between the content track and the fallback
 track. Push it once, and mute with the broadcast:
 
 - `startBroadcasting`, `stopBroadcasting`, `toggleBroadcasting`: unmute and
-  mute. `startBroadcasting` also enables the source.
-- `enable`, `disable`, `toggleEnabled`: while the source
-  is disabled, the device is not acquired. `disable` also stops the
-  broadcast.
-- `isBroadcasting`, `isEnabled`: `Subscribable<boolean>`.
+  mute. Starting or toggling on acquires that device if needed and waits for
+  a usable track. Handle acquisition errors in the calling effect. Muting
+  keeps capture active. Use `release` to free the device.
+- `isAcquiring` is true while waiting for the first usable track. `isAcquired`
+  stays true while muted. `isBroadcasting` requires an active broadcast consumer.
 - `localMonitorTrack`: the content track also while the broadcast is
   stopped, for a "you talk while you are muted" message.
 - `errors`: a `Stream` of each `DevicesExhausted`, `MediaAccessError` and
   `TransformFailed`. An error also disables the source.
 - `addTransform(transform)`: adds a transformation while the scope is open.
 
-`broadcastTrack` and `localMonitorTrack` acquire the device only while they
-have a consumer. A push is a consumer.
+Subscribing to `broadcastTrack` or `localMonitorTrack` never requests permission.
+A push can use the fallback track before acquisition. Removing the last
+subscriber leaves the device acquired.
+
+If one device is already active, `media.acquire` reuses it and requests only
+the missing device. If a joint request fails, handle the error from
+`media.acquire` and offer individual controls. The library does not automatically
+repeat the prompt for each device.
 
 For a device selector:
 

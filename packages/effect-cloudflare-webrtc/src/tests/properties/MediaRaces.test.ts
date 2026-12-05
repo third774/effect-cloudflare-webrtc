@@ -184,6 +184,7 @@ it("discards superseded captures and permission errors, including after scope cl
               ),
               Effect.forkIn(scope)
             );
+            yield* Effect.forkIn(device.acquire, scope);
             const old = yield* eventually(() =>
               ops.pending.find((op) => op.name === "A")
             );

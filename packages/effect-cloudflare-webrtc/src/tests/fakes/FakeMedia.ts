@@ -233,40 +233,54 @@ export class FakeMediaBackend {
     return Effect.gen({ self: this }, function* () {
       this.userMediaCalls.push(constraints);
       yield* this.wait();
-      const kind = constraints.video === undefined ? "audio" : "video";
-      const deviceKind = kind === "audio" ? "audioinput" : "videoinput";
-      const request = kind === "audio" ? constraints.audio : constraints.video;
-      const deviceId =
-        typeof request === "object" ? exactValue(request.deviceId) : undefined;
-      const candidates = this.devices.filter((d) => d.kind === deviceKind);
-      const device =
-        deviceId === undefined
-          ? (this.unconstrainedChoice ?? candidates[0])
-          : candidates.find((d) => d.deviceId === deviceId);
-      if (device === undefined) {
-        return yield* mediaError("getUserMedia", "NotFoundError");
-      }
-      const capture = this.beforeCapture;
-      if (capture)
-        yield* Effect.tryPromise({
-          try: () => capture(device),
-          catch: (error) =>
-            mediaError(
-              "getUserMedia",
-              error instanceof Error ? error.name : "UnknownError"
-            )
+      const select = (kind: "audio" | "video") =>
+        Effect.gen({ self: this }, function* () {
+          const deviceKind = kind === "audio" ? "audioinput" : "videoinput";
+          const request =
+            kind === "audio" ? constraints.audio : constraints.video;
+          const deviceId =
+            typeof request === "object"
+              ? exactValue(request.deviceId)
+              : undefined;
+          const candidates = this.devices.filter((d) => d.kind === deviceKind);
+          const device =
+            deviceId === undefined
+              ? (this.unconstrainedChoice ?? candidates[0])
+              : candidates.find((d) => d.deviceId === deviceId);
+          if (device === undefined) {
+            return yield* mediaError("getUserMedia", "NotFoundError");
+          }
+          const capture = this.beforeCapture;
+          if (capture)
+            yield* Effect.tryPromise({
+              try: () => capture(device),
+              catch: (error) =>
+                mediaError(
+                  "getUserMedia",
+                  error instanceof Error ? error.name : "UnknownError"
+                )
+            });
+          const failure = this.failures.get(device.deviceId);
+          if (failure !== undefined) {
+            return yield* mediaError("getUserMedia", failure);
+          }
+          return { kind, device };
         });
-      const failure = this.failures.get(device.deviceId);
-      if (failure !== undefined) {
-        return yield* mediaError("getUserMedia", failure);
-      }
+      const selected: Array<{
+        kind: "audio" | "video";
+        device: MediaDeviceInfo;
+      }> = [];
+      if (constraints.audio) selected.push(yield* select("audio"));
+      if (constraints.video) selected.push(yield* select("video"));
       return yield* this.capture(
         "getUserMedia",
-        () => new FakeMediaStream([this.makeTrack(kind, device)])
+        () =>
+          new FakeMediaStream(
+            selected.map(({ kind, device }) => this.makeTrack(kind, device))
+          )
       );
     });
   }
-
   private getDisplayMedia(
     options: DisplayMediaStreamOptions
   ): Effect.Effect<MediaStream, MediaAccessError> {

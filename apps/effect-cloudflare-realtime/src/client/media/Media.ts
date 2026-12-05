@@ -1,11 +1,10 @@
 import { type PublishedTracks, speechReportIntervalMillis, type TrackRef } from "#domain/Protocol"
-import { Context, Effect, FiberMap, Layer, Schema, Stream } from "effect"
+import { Context, Effect, FiberMap, Layer, Schema, Stream, SubscriptionRef } from "effect"
 import {
   AudioSink,
-  CameraSource,
+  MediaSources,
   type DeviceSource as InputDevice,
   MediaDevices,
-  MicrophoneSource,
   RealtimeClient,
   ScreenShareSource,
   type SourceError,
@@ -24,6 +23,7 @@ export type MediaDevice = typeof MediaDevice.Type
 // What the browser is capturing and sending right now. It comes from the
 // devices, so a component reads it from a Subscription and never sets it.
 export const LocalMedia = Schema.Struct({
+  startingCamera: Schema.Boolean,
   microphoneOn: Schema.Boolean,
   cameraOn: Schema.Boolean,
   screensharing: Schema.Boolean,
@@ -76,6 +76,7 @@ const select = (device: InputDevice, deviceId: string) =>
 export class Media extends Context.Service<Media, {
   readonly local: Stream.Stream<LocalMedia>
   readonly published: Stream.Stream<PublishedTracks>
+  readonly acquireDevices: Effect.Effect<void>
   readonly setMicrophone: (enabled: boolean) => Effect.Effect<void>
   readonly setCamera: (enabled: boolean) => Effect.Effect<void>
   readonly setScreenshare: (enabled: boolean) => Effect.Effect<void>
@@ -113,8 +114,16 @@ export class Media extends Context.Service<Media, {
       const mediaDevices = yield* MediaDevices
       // In dev mode, the microphone starts muted, so that tabs on one
       // computer do not send each other echoes.
-      const microphone = yield* MicrophoneSource.make({ broadcasting: !import.meta.env.DEV })
-      const camera = yield* CameraSource.make({ broadcasting: true })
+      const devices = yield* MediaSources.make({
+        microphone: { broadcasting: !import.meta.env.DEV },
+        camera: { broadcasting: true }
+      })
+      const { microphone, camera } = devices
+      const accessError = yield* SubscriptionRef.make<string | null>(null)
+      const reportAccessError = (action: typeof devices.acquire) => SubscriptionRef.set(accessError, null).pipe(
+        Effect.andThen(action),
+        Effect.catch(error => SubscriptionRef.set(accessError, describeError(error)))
+      )
       const screenshare = yield* ScreenShareSource.make({ audio: true })
       const meter = yield* makeAudioMeter
 
@@ -135,11 +144,13 @@ export class Media extends Context.Service<Media, {
         (enabled, broadcasting) => enabled && broadcasting
       )
 
-      const error = Stream.mergeAll([microphone.errors, camera.errors, screenshare.video.errors], {
+      const sourceErrors = Stream.mergeAll([microphone.errors, camera.errors, screenshare.video.errors], {
         concurrency: "unbounded"
       }).pipe(Stream.map(describeError), Stream.prepend([null]))
 
+      const error = Stream.merge(sourceErrors, SubscriptionRef.changes(accessError))
       const local = Stream.zipLatestAll(
+        camera.isAcquiring.changes,
         microphone.isBroadcasting.changes,
         camera.isBroadcasting.changes,
         screensharing,
@@ -150,8 +161,9 @@ export class Media extends Context.Service<Media, {
         error
       ).pipe(
         Stream.map((
-          [microphoneOn, cameraOn, screensharing, microphones, cameras, microphoneDevice, cameraDevice, error]
+          [startingCamera, microphoneOn, cameraOn, screensharing, microphones, cameras, microphoneDevice, cameraDevice, error]
         ): LocalMedia => ({
+          startingCamera,
           microphoneOn,
           cameraOn,
           screensharing,
@@ -250,8 +262,13 @@ export class Media extends Context.Service<Media, {
       return Media.of({
         local,
         published,
-        setMicrophone: (enabled) => enabled ? microphone.startBroadcasting : microphone.stopBroadcasting,
-        setCamera: (enabled) => enabled ? camera.startBroadcasting : camera.stopBroadcasting,
+        acquireDevices: reportAccessError(devices.acquire),
+        setMicrophone: (enabled) => enabled
+          ? reportAccessError(microphone.startBroadcasting)
+          : microphone.stopBroadcasting,
+        setCamera: (enabled) => enabled
+          ? reportAccessError(camera.startBroadcasting)
+          : camera.release,
         setScreenshare: (enabled) => enabled ? screenshare.startBroadcasting : screenshare.disable,
         selectMicrophone: (deviceId) => select(microphone, deviceId),
         selectCamera: (deviceId) => select(camera, deviceId),

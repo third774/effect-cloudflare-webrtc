@@ -1,5 +1,10 @@
 # 05 Plain API (proposal)
 
+> **Historical design notes.** Device capture changed after these proposals.
+> For `acquire`, `release`, and the current broadcast controls, see the
+> [plain API](../../../README.md#muting-the-microphone-and-turning-off-the-camera)
+> and [Effect API](../docs/effect-api.md#microphone-and-camera).
+
 **Status: implemented (`src/client`, `src/react`, `src/server`). The exact
 types are in the source files. The differences from this page are in
 [06](./06-open-questions.md), "Changes in part 3". The usage and the

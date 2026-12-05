@@ -183,18 +183,21 @@ in Hono. The route must accept all methods.
 import {
   createAudioSink,
   createRealtimeClient,
-  createCameraSource,
-  createMicrophoneSource,
+  createMediaSources,
   writable,
   type TrackMetadata
 } from "effect-cloudflare-webrtc/client";
 
 const client = createRealtimeClient(); // prefix: "/realtime"
-const mic = createMicrophoneSource();
-const camera = createCameraSource();
+const media = createMediaSources({
+  microphone: { broadcasting: true },
+  camera: { broadcasting: true }
+});
+const { microphone: mic, camera } = media;
+startButton.onclick = () => media.acquire().catch(console.error);
 
 // The buttons
-micButton.onclick = () => mic.toggleBroadcasting();
+micButton.onclick = () => mic.toggleBroadcasting().catch(console.error);
 mic.isBroadcasting.subscribe((isBroadcasting) => {
   micButton.innerText = isBroadcasting ? "Mute" : "Unmute";
 });
@@ -225,6 +228,7 @@ const detach = sink.attach(client.pull(remoteMic).track);
 
 // Later
 await pushedCamera.close();
+await media.dispose();
 await client.dispose();
 ```
 
@@ -281,18 +285,33 @@ changes between the content track and a fallback track (silence, or
 black video). The change uses `replaceTrack`, so other users do not pull
 again.
 
-- Use `stopBroadcasting()` to mute the microphone or turn off the camera.
+For microphones and cameras, capture and broadcasting have separate controls.
+
+- Use `stopBroadcasting()` to mute outgoing audio or video while keeping capture active.
   Use `startBroadcasting()` to resume sending audio or video.
-- `enable()` / `disable()`: when the source is disabled, the
-  device is not acquired.
-- By default, the microphone stays acquired while it is muted, so that the unmute is
-  immediate (`keepSourceAlive`). The camera is released when it stops, so
-  that the camera light goes off.
+- Call `media.acquire()` from a user action to request both idle devices in one
+  browser call. The browser controls how many prompts appear. Handle rejection
+  in the button handler and let the user try either device separately.
+- For one device, call `media.microphone.acquire()` or `media.camera.acquire()`.
+  Standalone `createMicrophoneSource()` and `createCameraSource()` work the same way.
+  Subscribing and setting the initial broadcast preference leave capture idle.
+  Calling `startBroadcasting()` or toggling on starts that device if needed.
+  Both return promises that reject if capture fails.
+- Capture continues while muted or unsubscribed. Call `camera.release()` to
+  release the camera, `media.release()` to release both, or `media.dispose()`
+  when finished. Reacquiring preserves the broadcast settings.
+- Read `isAcquiring` while waiting for permission or the first track.
+  `isAcquired` becomes true when the track is available and stays true while muted.
 - Use `localMonitorTrack` for a local level meter or a “you're muted”
   reminder. It can carry live audio while muted. Push `broadcastTrack`
   for the call. Pushing `localMonitorTrack` would bypass mute.
 - `broadcastTrack` and `localMonitorTrack` are active only while they have a
   subscriber. A push is a subscriber.
+
+When migrating device controls, replace `enable()` with `await acquire()` and
+`disable()` with `await release()`. Remove the old `enabled` and `keepSourceAlive`
+options. To unmute directly, `await mic.startBroadcasting()` is sufficient.
+Screen sharing retains its existing controls.
 
 ### Connection statistics
 
@@ -337,7 +356,7 @@ function RemoteVideo({ metadata }: { metadata: TrackMetadata | undefined }) {
 function MicButton() {
   const isBroadcasting = useReadable(mic.isBroadcasting);
   return (
-    <button onClick={() => mic.toggleBroadcasting()}>
+    <button onClick={() => mic.toggleBroadcasting().catch(console.error)}>
       {isBroadcasting ? "Mute" : "Unmute"}
     </button>
   );
@@ -379,7 +398,8 @@ import { MicrophoneSource, RealtimeClient } from "effect-cloudflare-webrtc/effec
 
 const program = Effect.gen(function* () {
   const client = yield* RealtimeClient;
-  const mic = yield* MicrophoneSource.make();
+  const mic = yield* MicrophoneSource.make({ broadcasting: true });
+  yield* mic.acquire;
   // The track is published while the scope is open.
   const pushed = yield* client.push(mic.broadcastTrack);
   yield* pushed.metadata.pipe(Stream.runForEach(sendToOtherUsers));

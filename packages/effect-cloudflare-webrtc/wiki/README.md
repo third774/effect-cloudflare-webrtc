@@ -1,5 +1,10 @@
 # effect-cloudflare-webrtc wiki
 
+> **Historical design notes.** Device capture changed after these proposals.
+> For `acquire`, `release`, and the current broadcast controls, see the
+> [plain API](../../../README.md#muting-the-microphone-and-turning-off-the-camera)
+> and [Effect API](../docs/effect-api.md#microphone-and-camera).
+
 This wiki records the design and the progress of the rebuild of `partytracks`
 on [Effect](https://effect.website). The new package is `effect-cloudflare-webrtc`.
 When the work is complete and approved, it replaces `packages/partytracks`.

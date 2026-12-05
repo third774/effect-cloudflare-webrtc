@@ -16,6 +16,7 @@ export const RoomPageMessage = UiSchema.TaggedEnum({
   ChangedLocalMedia: { local: LocalMedia },
   UpdatedName: { value: Schema.String },
   ToggledMicrophone: { pressed: Schema.Boolean },
+  RequestedDevices: {},
   ToggledCamera: { pressed: Schema.Boolean },
   PickedMicrophone: { deviceId: Schema.String },
   PickedCamera: { deviceId: Schema.String },
@@ -48,7 +49,7 @@ export class SaveName extends Command.Service<SaveName>()("rooms/SaveName", {
   )
 }
 
-const MediaDeviceKind = Schema.Literals(["microphone", "camera", "screen"])
+const MediaDeviceKind = Schema.Literals(["microphone", "camera", "screen", "both"])
 
 export class SetMediaEnabled extends Command.Service<SetMediaEnabled>()("rooms/SetMediaEnabled", {
   args: { kind: MediaDeviceKind, enabled: Schema.Boolean },
@@ -59,7 +60,9 @@ export class SetMediaEnabled extends Command.Service<SetMediaEnabled>()("rooms/S
     Effect.gen(function*() {
       const media = yield* Media
       return ({ enabled, kind }) =>
-        kind === "microphone"
+        kind === "both"
+          ? media.acquireDevices
+          : kind === "microphone"
           ? media.setMicrophone(enabled)
           : kind === "camera"
           ? media.setCamera(enabled)
@@ -111,7 +114,13 @@ const lobbyView = RoomPageDef.fragment((h, model: { readonly name: string; reado
             .prop("muted", true)
             .onMount(ShowLocalVideo({ source: "camera" }))
           : h.div.class("preview-off").children(
-            local === null ? "Starting your camera and microphone…" : "Your camera is off"
+            local?.startingCamera
+              ? "Starting your camera…"
+              : local?.microphoneOn
+              ? "Your camera is off"
+              : h.button.class("button primary").attr("type", "button")
+                .on("click", RoomPageMessage.RequestedDevices())
+                .children("Set up camera and microphone")
           ),
         local !== null && h.div.class("preview-controls").children(
           Toggle(h, {
@@ -179,6 +188,7 @@ export const RoomPageNoDeps = RoomPageDef.make({
     ChangedLocalMedia: ($, { local }) => $.evolve({ local }),
     UpdatedName: ($, { value }) => $.evolve({ name: value, nameError: null }),
     ToggledMicrophone: ($, { pressed }) => $.run(SetMediaEnabled.make({ kind: "microphone", enabled: pressed })),
+    RequestedDevices: ($) => $.run(SetMediaEnabled.make({ kind: "both", enabled: true })),
     ToggledCamera: ($, { pressed }) => $.run(SetMediaEnabled.make({ kind: "camera", enabled: pressed })),
     PickedMicrophone: ($, { deviceId }) => $.run(SelectDevice.make({ kind: "microphone", deviceId })),
     PickedCamera: ($, { deviceId }) => $.run(SelectDevice.make({ kind: "camera", deviceId })),

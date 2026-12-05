@@ -1,5 +1,10 @@
 # 04 Effect API (proposal)
 
+> **Historical design notes.** Device capture changed after these proposals.
+> For `acquire`, `release`, and the current broadcast controls, see the
+> [plain API](../../../README.md#muting-the-microphone-and-turning-off-the-camera)
+> and [Effect API](../docs/effect-api.md#microphone-and-camera).
+
 **Status: implemented. Sections 2 to 5 agree with the code. Section 6 gives
 the shape of the media sources; the exact types are in the source files that
 each part names, and the differences from the first sketch are in

@@ -430,6 +430,11 @@ The app imports the build of `packages/effect-cloudflare-webrtc` (its `dist`
 folder). After a change to the package, run `pnpm build:packages` and
 restart `pnpm dev`.
 
+You can enter the lobby and join without granting device permissions.
+**Set up camera and microphone** requests both together. Unmuting or turning
+on the camera requests only that device if needed. Muting keeps the microphone
+available for the local speaking indicator. Turning off the camera releases it.
+
 Open a room in two browser windows to talk to yourself. In dev mode, the
 microphone starts muted, so that the tabs do not send each other echoes.
 

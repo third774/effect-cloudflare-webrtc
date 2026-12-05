@@ -7,7 +7,11 @@ import * as Stream from "effect/Stream";
 
 import { AudioSink as CoreAudioSink } from "../effect/client/AudioSink";
 import { DevicePreferences } from "../effect/client/DevicePreferences";
-import { CameraSource, MicrophoneSource } from "../effect/client/DeviceSource";
+import {
+  CameraSource,
+  MediaSources,
+  MicrophoneSource
+} from "../effect/client/DeviceSource";
 import { MediaDevices } from "../effect/client/MediaDevices";
 import { ScreenShareSource as CoreScreenShareSource } from "../effect/client/ScreenShareSource";
 import { forward, runtimeServices, settle, streamOf } from "./internal";
@@ -46,7 +50,7 @@ export interface TrackSource {
    * The track to push. It is the content track while the source is enabled
    * and the broadcast is started, and the fallback track in all other
    * conditions. It is active only while it has a subscriber. With no
-   * subscriber, the value is `undefined` and the hardware is released.
+   * subscriber, the value is `undefined`.
    */
   readonly broadcastTrack: Readable<MediaStreamTrack | undefined>;
   /**
@@ -62,7 +66,6 @@ export interface TrackSource {
   /** Also stops the broadcast. */
   disable(): void;
   toggleEnabled(): void;
-  /** Also enables the source. */
   startBroadcasting(): void;
   stopBroadcasting(): void;
   toggleBroadcasting(): void;
@@ -73,20 +76,31 @@ export interface TrackSource {
 }
 
 export interface DeviceSourceOptions {
-  /** The broadcast is started at the start. Default: false. */
+  /** Send the captured track when acquired. Construction stays idle. Default: false. */
   broadcasting?: boolean;
-  /**
-   * Keeps the device acquired while the broadcast is stopped. Default: true
-   * for the microphone, false for the camera.
-   */
-  keepSourceAlive?: boolean;
-  /** The source is enabled at the start. Default: true. */
-  enabled?: boolean;
   constraints?: Omit<MediaTrackConstraints, "deviceId" | "groupId">;
   transforms?: TrackTransform[];
 }
 
-export interface DeviceSource extends TrackSource {
+export interface DeviceSource extends Omit<
+  TrackSource,
+  | "enable"
+  | "disable"
+  | "toggleEnabled"
+  | "isEnabled"
+  | "startBroadcasting"
+  | "toggleBroadcasting"
+> {
+  /** Acquire this device if necessary and send its track. */
+  startBroadcasting(): Promise<void>;
+  /** Turning on acquires if needed. Muting keeps the device acquired. */
+  toggleBroadcasting(): Promise<void>;
+  /** Request the device and wait for the first usable track. */
+  acquire(): Promise<void>;
+  /** Release capture, preserving the broadcast preference. */
+  release(): Promise<void>;
+  readonly isAcquiring: Readable<boolean>;
+  readonly isAcquired: Readable<boolean>;
   readonly permissionState: Readable<PermissionState | "unknown">;
   /** The devices of this kind. Use it for a device selector. */
   readonly availableDevices: Readable<ReadonlyArray<MediaDeviceInfo>>;
@@ -280,6 +294,11 @@ class Lazy<Handle> {
     return store;
   };
 
+  async run(f: (h: Handle) => Effect.Effect<void, unknown>) {
+    const h = this.ready ?? (await this.ensure());
+    if (this.disposed) throw new Error("Source disposed");
+    return this.runtime().runPromise(f(h));
+  }
   dispose = async (): Promise<void> => {
     this.disposed = true;
     this.ready = undefined;
@@ -321,9 +340,7 @@ type CoreTrack<E> = Pick<
   | "broadcastTrack"
   | "localMonitorTrack"
   | "isBroadcasting"
-  | "startBroadcasting"
   | "stopBroadcasting"
-  | "toggleBroadcasting"
   | "errors"
   | "addTransform"
 >;
@@ -332,16 +349,12 @@ type CoreTrack<E> = Pick<
 const plainTrack = <Handle, E extends SourceError>(
   lazy: Lazy<Handle>,
   pick: (handle: Handle) => CoreTrack<E>
-): ScreenShareTrack => ({
+): Omit<ScreenShareTrack, "startBroadcasting" | "toggleBroadcasting"> => ({
   broadcastTrack: lazy.track((handle) => pick(handle).broadcastTrack),
   localMonitorTrack: lazy.track((handle) => pick(handle).localMonitorTrack),
   isBroadcasting: lazy.state(false, (handle) => pick(handle).isBroadcasting),
-  startBroadcasting: () =>
-    lazy.command((handle) => pick(handle).startBroadcasting),
   stopBroadcasting: () =>
     lazy.command((handle) => pick(handle).stopBroadcasting),
-  toggleBroadcasting: () =>
-    lazy.command((handle) => pick(handle).toggleBroadcasting),
   onError: (listener) => lazy.listen((handle) => pick(handle).errors, listener),
   addTransform: (transform) => {
     const added = lazy.childScope().then((scope) => {
@@ -376,35 +389,41 @@ const plainDevice =
         transforms: options.transforms?.map(toCoreTransform)
       })
     );
-    const permission = lazy.state<SafePermissionState>(
-      "unknown",
-      (handle) => handle.permissionState
-    );
-    return {
-      ...plainTrack(lazy, (handle) => handle),
-      isEnabled: lazy.state(
-        options.enabled ?? true,
-        (handle) => handle.isEnabled
-      ),
-      enable: () => lazy.command((handle) => handle.enable),
-      disable: () => lazy.command((handle) => handle.disable),
-      toggleEnabled: () => lazy.command((handle) => handle.toggleEnabled),
-      permissionState: permission,
-      availableDevices: lazy.state<ReadonlyArray<MediaDeviceInfo>>(
-        [],
-        (handle) => handle.availableDevices
-      ),
-      activeDevice: lazy.state<MediaDeviceInfo | undefined>(
-        undefined,
-        (handle) => handle.activeDevice
-      ),
-      setPreferredDevice: (device) =>
-        lazy.command((handle) => handle.setPreferredDevice(device)),
-      onDeviceFailure: (listener) =>
-        lazy.listen((handle) => handle.deviceFailures, listener),
-      dispose: lazy.dispose
-    };
+    return wrapDevice(lazy, (h) => h, lazy.dispose);
   };
+function wrapDevice<H>(
+  lazy: Lazy<H>,
+  pick: (h: H) => CoreDeviceSource,
+  dispose: () => Promise<void>
+): DeviceSource {
+  const permission = lazy.state<SafePermissionState>(
+    "unknown",
+    (handle) => pick(handle).permissionState
+  );
+  return {
+    ...plainTrack(lazy, pick),
+    startBroadcasting: () => lazy.run((h) => pick(h).startBroadcasting),
+    toggleBroadcasting: () => lazy.run((h) => pick(h).toggleBroadcasting),
+    isAcquiring: lazy.state(false, (h) => pick(h).isAcquiring),
+    isAcquired: lazy.state(false, (h) => pick(h).isAcquired),
+    acquire: () => lazy.run((h) => pick(h).acquire),
+    release: () => lazy.run((h) => pick(h).release),
+    permissionState: permission,
+    availableDevices: lazy.state<ReadonlyArray<MediaDeviceInfo>>(
+      [],
+      (handle) => pick(handle).availableDevices
+    ),
+    activeDevice: lazy.state<MediaDeviceInfo | undefined>(
+      undefined,
+      (handle) => pick(handle).activeDevice
+    ),
+    setPreferredDevice: (device) =>
+      lazy.command((handle) => pick(handle).setPreferredDevice(device)),
+    onDeviceFailure: (listener) =>
+      lazy.listen((handle) => pick(handle).deviceFailures, listener),
+    dispose
+  };
+}
 
 /**
  * The media sources of the plain API on an internal runtime. Tests supply
@@ -419,6 +438,46 @@ export function makeSources(
   } = {}
 ) {
   return {
+    /** Acquire both idle devices in one request or control either device independently. Dispose the pair when finished. */
+    createMediaSources: (
+      options: {
+        microphone?: DeviceSourceOptions;
+        camera?: DeviceSourceOptions;
+      } = {}
+    ) => {
+      const convert = (o?: DeviceSourceOptions) => ({
+        ...o,
+        transforms: o?.transforms?.map(toCoreTransform)
+      });
+      const lazy = new Lazy(
+        runtime,
+        MediaSources.make({
+          microphone: {
+            ...convert(options.microphone),
+            fallbackTrack: fallbackTracks.audio
+          },
+          camera: {
+            ...convert(options.camera),
+            fallbackTrack: fallbackTracks.video
+          }
+        })
+      );
+      return {
+        microphone: wrapDevice(
+          lazy,
+          (h) => h.microphone,
+          () => lazy.run((h) => h.microphone.release)
+        ),
+        camera: wrapDevice(
+          lazy,
+          (h) => h.camera,
+          () => lazy.run((h) => h.camera.release)
+        ),
+        acquire: () => lazy.run((h) => h.acquire),
+        release: () => lazy.run((h) => h.release),
+        dispose: lazy.dispose
+      };
+    },
     /** The microphone: device selection, resilient acquisition, mute. */
     createMicrophoneSource: plainDevice(runtime, (options) =>
       MicrophoneSource.make({ ...options, fallbackTrack: fallbackTracks.audio })
@@ -438,7 +497,12 @@ export function makeSources(
       );
       const track = (
         pick: (handle: CoreScreenShareSource) => CoreScreenShareTrack
-      ) => plainTrack(lazy, pick);
+      ) => ({
+        ...plainTrack(lazy, pick),
+        startBroadcasting: () => lazy.command((h) => pick(h).startBroadcasting),
+        toggleBroadcasting: () =>
+          lazy.command((h) => pick(h).toggleBroadcasting)
+      });
       return {
         audio: track((handle) => handle.audio),
         video: track((handle) => handle.video),
