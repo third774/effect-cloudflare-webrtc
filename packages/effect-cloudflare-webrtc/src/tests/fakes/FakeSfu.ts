@@ -88,6 +88,23 @@ const heldJsonBody = (
 };
 
 export class FakeSfu {
+  // A dispatched request can outlive its caller. Return network-error before apply() to
+  // lose the request, or afterwards to lose only the acknowledgement.
+  transport?: (
+    request: RecordedRequest,
+    apply: () => FakeResponse
+  ) => Promise<FakeResponse>;
+
+  openTracks(sessionId: string) {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error("Unknown session " + sessionId);
+    const open = (mid: string) => !session.closed.includes(mid);
+    return {
+      pulls: [...session.pulled].filter(([mid]) => open(mid)),
+      pushes: [...session.pushed].filter(([mid]) => open(mid))
+    };
+  }
+
   beforeResponse: (request: RecordedRequest) => Effect.Effect<void> = () =>
     Effect.void;
   readonly requests: RecordedRequest[] = [];
@@ -298,66 +315,71 @@ export class FakeSfu {
             : undefined
       };
       this.requests.push(request);
-      const response = this.respond(request);
-
-      if (response === "hang") return Effect.never;
-      if (response === "hang-body") {
-        return Effect.succeed(
-          HttpClientResponse.fromWeb(
-            httpRequest,
-            new Response(
-              new ReadableStream({
-                start() {
-                  // The body never sends a chunk and never closes.
+      const transport = this.transport;
+      const apply = () => this.respond(request);
+      const dispatch = transport
+        ? Effect.promise(() => transport(request, apply))
+        : Effect.sync(apply);
+      return Effect.flatMap(dispatch, (response) => {
+        if (response === "hang") return Effect.never;
+        if (response === "hang-body") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              httpRequest,
+              new Response(
+                new ReadableStream({
+                  start() {
+                    // The body never sends a chunk and never closes.
+                  }
+                }),
+                {
+                  status: 200,
+                  headers: { "content-type": "application/json" }
                 }
-              }),
-              {
-                status: 200,
-                headers: { "content-type": "application/json" }
-              }
+              )
             )
-          )
-        );
-      }
-      if (response === "network-error") {
-        return Effect.fail(
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.TransportError({
-              request: httpRequest,
-              description: "FakeSfu: network error"
+          );
+        }
+        if (response === "network-error") {
+          return Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request: httpRequest,
+                description: "FakeSfu: network error"
+              })
             })
-          })
-        );
-      }
-      if (response === "redirect") {
-        // `Response.error()` is the only way to make a status of 0.
-        return Effect.succeed(
-          HttpClientResponse.fromWeb(httpRequest, Response.error())
-        );
-      }
-      if ("holdBody" in response) {
-        return Effect.succeed(
-          HttpClientResponse.fromWeb(
-            httpRequest,
-            new Response(heldJsonBody(response.body, this.bodyLatch), {
-              status: response.status,
-              headers: { "content-type": "application/json" }
-            })
-          )
-        );
-      }
-      return Effect.as(
-        this.beforeResponse(request),
-        HttpClientResponse.fromWeb(
-          httpRequest,
-          "text" in response
-            ? new Response(response.text, { status: response.status })
-            : new Response(JSON.stringify(response.body), {
+          );
+        }
+        if (response === "redirect") {
+          // `Response.error()` is the only way to make a status of 0.
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(httpRequest, Response.error())
+          );
+        }
+        if ("holdBody" in response) {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              httpRequest,
+              new Response(heldJsonBody(response.body, this.bodyLatch), {
                 status: response.status,
                 headers: { "content-type": "application/json" }
               })
-        )
-      );
+            )
+          );
+        }
+        return Effect.as(
+          this.beforeResponse(request),
+          HttpClientResponse.fromWeb(
+            httpRequest,
+            "text" in response
+              ? new Response(response.text, { status: response.status })
+              : new Response(JSON.stringify(response.body), {
+                  status: response.status,
+                  headers: { "content-type": "application/json" }
+                })
+          )
+        );
+      });
     })
   );
 }

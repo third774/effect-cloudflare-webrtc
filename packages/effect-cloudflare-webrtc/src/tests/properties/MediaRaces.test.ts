@@ -1,4 +1,6 @@
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import { MediaDevices } from "../../effect/client/MediaDevices";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -17,6 +19,7 @@ import {
   advance,
   eventually,
   makeTestEnvironment,
+  resources,
   waitForTag
 } from "../helpers";
 
@@ -203,7 +206,12 @@ it("discards superseded captures and permission errors, including after scope cl
               expect(media.liveTracks().map((t) => t.label)).toEqual(["B"]);
               yield* close(scope);
             }
-            expect(media.liveTracks()).toEqual([]);
+            expect(resources({ media, controls: ops })).toEqual({
+              operations: [],
+              captures: [],
+              peers: [],
+              allocations: []
+            });
           })
         );
       }
@@ -302,10 +310,104 @@ it("coalesces competing disconnect signals and ignores late work from retired pe
             yield* TestClock.adjust("6 seconds");
             yield* advance(10);
             expect((yield* rt.session.get)._tag).toBe("Idle");
+            expect(resources({ env, controls: ops })).toMatchObject({
+              peers: [],
+              operations: []
+            });
           })
         );
       }
     ),
     { numRuns: 32 }
+  );
+}, 120000);
+
+it("releases every late browser track without stopping another capture", async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      fc.boolean(),
+      fc.array(
+        fc.record({
+          display: fc.boolean(),
+          interrupt: fc.boolean(),
+          deny: fc.boolean(),
+          order: fc.nat(20)
+        }),
+        { minLength: 2, maxLength: 5 }
+      ),
+      async (audio, requests) => {
+        const media = new FakeMediaBackend(),
+          controls = new ControlledOperations();
+        media.setDevices([makeDevice("videoinput", "camera")]);
+        media.display = { audio };
+        media.captureDelay = (name) => controls.hold(name);
+        await run(
+          controls,
+          media.layer,
+          Effect.gen(function* () {
+            const devices = yield* MediaDevices;
+            const calls = [];
+            for (const request of requests) {
+              const scope = yield* Scope.make();
+              const acquire = request.display
+                ? devices.getDisplayMedia({ video: true, audio })
+                : devices.getUserMedia({ video: true });
+              const fiber = yield* acquire.pipe(
+                Scope.provide(scope),
+                Effect.forkScoped
+              );
+              const op = yield* eventually(
+                () => controls.pending[calls.length]
+              );
+              calls.push({ request, scope, fiber, op });
+            }
+            const owned: string[] = [];
+            let created = 0;
+            for (const { request, scope, fiber, op } of calls.sort(
+              (a, b) => a.request.order - b.request.order
+            )) {
+              if (request.interrupt) {
+                yield* Fiber.interrupt(fiber);
+                yield* close(scope);
+              }
+              if (request.deny)
+                op.reject(new DOMException("Denied", "NotAllowedError"));
+              else {
+                op.resolve();
+                created += request.display && audio ? 2 : 1;
+              }
+              const exit = yield* Fiber.await(fiber);
+              expect(Exit.isSuccess(exit)).toBe(
+                !request.interrupt && !request.deny
+              );
+              if (Exit.isSuccess(exit))
+                owned.push(...exit.value.getTracks().map((t) => t.id));
+              yield* advance(3);
+              expect(media.tracks).toHaveLength(created);
+              expect(resources({ media, controls }).captures).toEqual(owned);
+            }
+            for (const { scope } of calls) yield* close(scope);
+            expect(resources({ media, controls })).toEqual({
+              operations: [],
+              captures: [],
+              peers: [],
+              allocations: []
+            });
+          })
+        );
+      }
+    ),
+    {
+      numRuns: 40,
+      examples: [
+        [
+          true,
+          [
+            { display: true, interrupt: true, deny: false, order: 2 },
+            { display: false, interrupt: false, deny: false, order: 1 }
+          ]
+        ]
+      ]
+    }
   );
 }, 120000);

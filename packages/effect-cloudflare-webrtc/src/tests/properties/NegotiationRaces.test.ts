@@ -13,6 +13,7 @@ import {
   advance,
   eventually,
   makeTestEnvironment,
+  resources,
   waitForTag
 } from "../helpers";
 
@@ -37,13 +38,7 @@ function fixture() {
   const active = Effect.gen(function* () {
     const realtime = yield* Realtime;
     const state = yield* waitForTag(realtime.session.get, "Open", 800);
-    const session = env.sfu.sessions.get(state.sessionId);
-    if (!session) throw new Error("Missing active SFU session");
-    const open = (mid: string) => !session.closed.includes(mid);
-    return {
-      pulls: [...session.pulled].filter(([mid]) => open(mid)),
-      pushes: [...session.pushed].filter(([mid]) => open(mid))
-    };
+    return env.sfu.openTracks(state.sessionId);
   });
   const clean = Effect.gen(function* () {
     yield* advance(250);
@@ -331,5 +326,83 @@ it("never publishes an abandoned shared track across session replacement", async
       }
     ),
     { numRuns: 16 }
+  );
+}, 120000);
+
+it("recovers pushes and pulls when the request or its acknowledgement is lost", async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      fc.boolean(),
+      fc.boolean(),
+      fc.boolean(),
+      fc.integer({ min: 1, max: 40 }),
+      async (applied, replace, push, delay) => {
+        const f = fixture();
+        let armed = true;
+        f.sfu.transport = async (req, apply) => {
+          if (!armed || !req.path.endsWith("/tracks/new")) return apply();
+          armed = false;
+          await f.controls.hold("dispatch");
+          if (applied) apply();
+          await f.controls.hold("delivery");
+          return "network-error";
+        };
+        await f.run(
+          Effect.gen(function* () {
+            const rt = yield* Realtime;
+            const scope = yield* Scope.make();
+            const consumer = push
+              ? yield* rt
+                  .push(Stream.make(new FakeMediaStreamTrack("video")), {
+                    trackName: "camera"
+                  })
+                  .pipe(Scope.provide(scope))
+              : yield* rt.pull(remote("camera")).pipe(Scope.provide(scope));
+            const dispatch = yield* eventually(() => f.controls.pending[0]);
+            const old = yield* waitForTag(rt.session.get, "Open");
+            const original = f.peerConnections.latest();
+            if (replace) original.setConnectionState("failed");
+            yield* advance(delay);
+            dispatch.resolve();
+            const delivery = yield* eventually(() => f.controls.pending[0]);
+            expect(
+              f.sfu.openTracks(old.sessionId)[push ? "pushes" : "pulls"]
+            ).toHaveLength(applied ? 1 : 0);
+            delivery.resolve();
+            yield* advance(800);
+            expect((yield* consumer.state.get)._tag).toBe(
+              push ? "Published" : "Live"
+            );
+            const active = yield* f.active;
+            expect(active.pulls.map(([, t]) => t.trackName)).toEqual(
+              push ? [] : ["camera"]
+            );
+            expect(active.pushes.map(([, name]) => name)).toEqual(
+              push ? ["camera"] : []
+            );
+            if (applied) expect(original.connectionState).toBe("closed");
+            yield* close(scope);
+            yield* f.clean;
+            // Record unconfirmed allocations separately. The fake has no server expiry.
+            expect(resources({ env: f, controls: f.controls })).toEqual({
+              operations: [],
+              captures: [],
+              peers: [],
+              allocations: applied
+                ? [{ sessionId: old.sessionId, mid: "0" }]
+                : []
+            });
+          })
+        );
+      }
+    ),
+    {
+      numRuns: 32,
+      examples: [
+        [true, false, true, 1],
+        [true, true, false, 40],
+        [false, false, false, 1]
+      ]
+    }
   );
 }, 120000);

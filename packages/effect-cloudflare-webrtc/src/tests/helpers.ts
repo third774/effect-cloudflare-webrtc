@@ -111,3 +111,27 @@ export const waitForTag = <
     limit
   );
 };
+
+// Keep retired sessions visible. Closing a peer does not prove that the SFU
+// has reclaimed its tracks. Caller-owned push sources are outside this ledger.
+export function resources(input: {
+  env?: TestEnvironment;
+  media?: import("./fakes/FakeMedia").FakeMediaBackend;
+  controls: import("./fakes/ControlledOperations").ControlledOperations;
+}) {
+  const { env, media, controls } = input;
+  return {
+    operations: controls.pending.map(({ id, name }) => ({ id, name })),
+    captures: media?.liveTracks().map((t) => t.id) ?? [],
+    peers:
+      env?.peerConnections.created.flatMap((p, i) =>
+        p.connectionState === "closed" ? [] : [i]
+      ) ?? [],
+    allocations: env
+      ? [...env.sfu.sessions.keys()].flatMap((sessionId) => {
+          const { pulls, pushes } = env.sfu.openTracks(sessionId);
+          return [...pulls, ...pushes].map(([mid]) => ({ sessionId, mid }));
+        })
+      : []
+  };
+}
