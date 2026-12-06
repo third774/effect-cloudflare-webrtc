@@ -52,7 +52,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git://github.com/third774/effect-cloudflare-webrtc.git",
+    "url": "git+https://github.com/third774/effect-cloudflare-webrtc.git",
     "directory": "packages/effect-cloudflare-webrtc"
   },
   "files": [
