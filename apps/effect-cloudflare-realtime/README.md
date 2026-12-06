@@ -156,16 +156,24 @@ room has let it in, and when it connected. The connection id is also the
 socket's tag, so the handlers find a socket by it.
 
 - **Drop or deploy.** A close with any code other than 1000 marks the
-  member as `connected: false`. Other tabs show "Reconnecting…" on its tile.
+  member as `connected: false`. The call waits 3 seconds before showing
+  "Reconnecting…" in the header, on a tile or in the people list. Each
+  participant has a separate timer. Recovery clears the notice immediately.
   The tab reconnects with its participant id and resume token in the
   `Sec-WebSocket-Protocol` header and gets the same participant back, with
   its tracks, status and chat authorship. The old socket is closed with
   4000.
+- **Retries.** The first retry is immediate. After another failure the tab
+  waits a random 0.5–1 second. The window doubles on each failure up to
+  5–10 seconds. Five seconds connected after a welcome resets the backoff.
 - **Leave.** The Leave button closes with 1000, and so does the tab on
   `pagehide`. The room removes the member at once. A close with 1001 counts
   as a drop, because a proxy or a server that restarts can also send it.
-- **Silent loss.** The tab sends `ping` every 10 seconds. The room's
+- **Silent loss.** The tab sends `ping` every 5 seconds. The room's
   auto-response answers it without waking the object and records the time.
+  On each tick the tab checks for more than 12.5 seconds of silence. With
+  timers running normally it detects a silent socket within 17.5 seconds,
+  leaving time to retry and resume before expiry.
   While the room has members or sockets, it sends itself a `CheckPresence`
   message that is due in 10 to 20 seconds (`DeliverAt`). Due times are whole
   intervals and the message's primary key, so two checks for the same time

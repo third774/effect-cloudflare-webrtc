@@ -7,12 +7,13 @@
 		"build": "cf build",
 		"deploy": "cf deploy",
 		"setup:realtime": "node scripts/setup-realtime.mjs",
-		"typecheck": "cf workers types && tsc -p tsconfig.json && tsc -p tsconfig.client.json",
+		"typecheck": "cf workers types && tsc -p tsconfig.json && tsc -p tsconfig.client.json && tsc -p tsconfig.integration.json",
 		"test": "vitest run"
 	},
 	"devDependencies": {
 		"@cloudflare/vite-plugin": "beta",
 		"cf": "^1.0.0-beta.23",
+		"fast-check": "^4.11.0",
 		"typescript": "^7.0.2",
 		"vite": "^8.3.0",
 		"vitest": "^5.1.2"

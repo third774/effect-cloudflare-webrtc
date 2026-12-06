@@ -30,13 +30,22 @@ export interface Announcement {
   readonly status: MediaStatus
 }
 
+// Retry once immediately. Sample the upper half of each doubling window
+// so repeated failures cannot spin and clients still spread out at the cap.
+export const retryDelay = (failures: number, random: number) => {
+  if (failures === 0) return 0
+  const ceiling = Math.min(10_000, 1000 * 2 ** (failures - 1))
+  return Math.floor(ceiling * (1 + random) / 2)
+}
+
 class SocketClosed extends Data.TaggedError("SocketClosed") {}
 
 const encodeClientMessage = Schema.encodeSync(ClientMessageJson)
 const decodeServerMessage = Schema.decodeUnknownOption(ServerMessageJson)
 
-// The tab treats the socket as dead when the room has not answered for this
-// long, and opens a new one.
+// With 5-second ticks we detect silence within 17.5 seconds under normal
+// scheduling. Leave time for the retry delay and handshake before the room
+// expires a silent participant at 30 seconds.
 const silenceLimitMillis = heartbeatIntervalMillis * 2.5
 
 const socketUrl = (roomId: RoomId, name: string, traceparent: string | undefined) => {
@@ -174,9 +183,23 @@ export class RoomConnection extends Context.Service<RoomConnection, {
       connect: (roomId, name) =>
         Stream.suspend(() => {
           const resume: { current: Resume | null } = { current: null }
-          return Stream.suspend(() => attempt(roomId, name, resume)).pipe(
-            Stream.repeat(Schedule.spaced("2 seconds"))
-          )
+          let failures = 0
+          return Stream.suspend(() => {
+            let welcomedAt: number | undefined
+            const wait = Effect.suspend(() => {
+              // A flapping socket may open and close repeatedly. Only a
+              // stable room session earns another immediate retry.
+              if (welcomedAt !== undefined && Date.now() - welcomedAt >= 5000) failures = 0
+              const delay = retryDelay(failures++, Math.random())
+              return delay === 0 ? Effect.void : Effect.sleep(delay)
+            })
+            return attempt(roomId, name, resume).pipe(
+              Stream.tap((event) => Effect.sync(() => {
+                if (event._tag === "Received" && event.message._tag === "Welcomed") welcomedAt = Date.now()
+              })),
+              Stream.concat(Stream.drain(Stream.fromEffect(wait)))
+            )
+          }).pipe(Stream.forever)
         }),
       announce: (next) =>
         Effect.gen(function*() {

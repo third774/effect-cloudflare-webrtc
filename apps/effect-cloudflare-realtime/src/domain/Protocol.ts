@@ -152,7 +152,7 @@ export const parseResumeProtocol = (header: string | null): Resume | null => {
 // it without waking from hibernation, and records when it last answered.
 export const heartbeatRequest = "ping"
 export const heartbeatResponse = "pong"
-export const heartbeatIntervalMillis = 10_000
+export const heartbeatIntervalMillis = 5_000
 
 export const speechReportIntervalMillis = 2_000
 
