@@ -26,6 +26,7 @@ import {
 import { noSize, type Placement, placeTiles, Size } from "../layout.ts"
 import { type ConnectionEvent, RoomConnection } from "../RoomConnection.ts"
 import { commandShortcut, isApplePlatform, type Shortcut, shortcutOf, type ShortcutKeys } from "../shortcuts.ts"
+import { noticeTimers, pendingNotices, retainNotices } from "../reconnect.ts"
 import { arrangeGrid } from "../stage.ts"
 
 export const CallMessage = UiSchema.TaggedEnum({
@@ -38,6 +39,7 @@ export const CallMessage = UiSchema.TaggedEnum({
   ChangedParticipants: { participants: Schema.Array(Participant) },
   ReceivedChatMessage: { message: ChatMessage },
   LostConnection: {},
+  ShowReconnectNotice: { id: Schema.NullOr(Schema.String) },
   PublishedLocalTracks: { tracks: PublishedTracks },
   SampledLink: { sample: LinkSample },
   ChangedMediaConnection: { connected: Schema.Boolean },
@@ -210,6 +212,7 @@ const toMessage = (event: ConnectionEvent) => {
 
 const CallModel = Schema.Struct({
   connection: ConnectionState,
+  notices: Schema.Array(Schema.NullOr(Schema.String)),
   selfId: Schema.NullOr(Schema.String),
   participants: Schema.Array(Participant),
   chat: Schema.Array(ChatMessage),
@@ -263,7 +266,7 @@ interface MediaTile {
   readonly kind: "camera" | "screen"
   readonly name: string
   readonly self: boolean
-  readonly connected: boolean
+  readonly away: boolean
   readonly status: MediaStatus
   readonly speaking: boolean
   readonly video: TrackRef | null
@@ -392,7 +395,7 @@ const mediaTileView = CallDef.fragment((h, tile: MediaTile, placement: Placement
       tile.kind,
       tile.status.handRaised && tile.kind === "camera" && "hand",
       tile.speaking && tile.kind === "camera" && "speaking",
-      !tile.connected && "away"
+      tile.away && "away"
     )
     .style(placementStyle(placement))
     .children(
@@ -405,7 +408,7 @@ const mediaTileView = CallDef.fragment((h, tile: MediaTile, placement: Placement
         tile.kind === "camera" && tile.status.handRaised &&
           h.span.class("badge hand").attr("title", "Hand raised").children(Icon(h, "hand")),
         tile.kind === "camera" && tile.status.network === "Poor" && networkBadge(h, tile.self),
-        !tile.connected && h.span.class("badge away").children("Reconnecting…"),
+        tile.away && h.span.class("badge away").children("Reconnecting…"),
         h.span.class("tile-name").children(
           tile.kind === "screen" ? `${tile.name}'s screen` : tile.self ? `${tile.name} (you)` : tile.name
         )
@@ -455,18 +458,19 @@ const panelHeader = CallDef.fragment((h, title: string, closeLabel: string) =>
 // the order that they joined.
 const peopleView = CallDef.fragment((h, people: ReadonlyArray<{
   readonly participant: Participant
+  readonly away: boolean
   readonly self: boolean
   readonly speaking: boolean
 }>) =>
   h.aside.class("panel people").attr("aria-label", "People").children(
     panelHeader(h, `People (${people.length})`, "Close the list of people"),
     h.ul.class("people-list").children(
-      people.map(({ participant, self, speaking }) =>
-        h.li.key(participant.id).class("person", !participant.connected && "away").children(
+      people.map(({ participant, self, speaking, away }) =>
+        h.li.key(participant.id).class("person", away && "away").children(
           avatar(h, participant.name, "small", speaking),
           h.span.class("person-name").children(self ? `${participant.name} (you)` : participant.name),
           h.span.class("person-status").children(
-            !participant.connected && h.span.class("badge away").children("Reconnecting…"),
+            away && h.span.class("badge away").children("Reconnecting…"),
             participant.status.handRaised &&
               h.span.class("badge hand").attrs({ title: "Hand raised", role: "img", "aria-label": "Hand raised" })
                 .children(Icon(h, "hand")),
@@ -574,6 +578,7 @@ const ControlToggle = CallDef.fragment((h, options: {
 export const CallNoDeps = CallDef.make({
   init: () => ({
     connection: "Connecting",
+    notices: [],
     selfId: null,
     participants: [],
     chat: [],
@@ -598,6 +603,7 @@ export const CallNoDeps = CallDef.make({
     ReceivedWelcome: ($, { chat, participants, selfId }) =>
       $.evolve({
         connection: "Connected",
+        notices: retainNotices($.model.notices, pendingNotices(false, participants)),
         selfId,
         participants,
         chat,
@@ -606,6 +612,7 @@ export const CallNoDeps = CallDef.make({
     ChangedParticipants: ($, { participants }) =>
       $.evolve({
         participants,
+        notices: retainNotices($.model.notices, pendingNotices($.model.connection === "Reconnecting", participants)),
         gridSlots: arrangeGrid($.model.gridSlots, others(participants, $.model.selfId)),
         speaking: (speaking) => speaking.filter((id) => participants.some((participant) => participant.id === id))
       }),
@@ -614,6 +621,10 @@ export const CallNoDeps = CallDef.make({
         chat: (chat) => [...chat, message],
         unreadChat: (unread) => $.model.panel === "Chat" || message.authorId === $.model.selfId ? unread : unread + 1
       }),
+    ShowReconnectNotice: ($, { id }) =>
+      pendingNotices($.model.connection === "Reconnecting", $.model.participants).includes(id)
+        ? $.evolve({ notices: (ids) => [...ids, id] })
+        : $.model,
     LostConnection: ($) => $.evolve({ connection: "Reconnecting" }),
     PublishedLocalTracks: ($, { tracks }) => $.evolve({ published: tracks }),
     SampledLink: ($, { sample }) =>
@@ -670,6 +681,10 @@ export const CallNoDeps = CallDef.make({
       $.evolve({ stage: (stage) => area === "focus" ? { ...stage, focus: size } : { ...stage, grid: size } })
   },
   subscriptions: ({ model, props }) => [
+    ...noticeTimers(
+      pendingNotices(model.connection === "Reconnecting", model.participants),
+      (id) => CallMessage.ShowReconnectNotice({ id })
+    ),
     Subscription.make(
       "room",
       [props.roomId, props.name],
@@ -744,7 +759,12 @@ export const CallNoDeps = CallDef.make({
   ],
   view: (h, model) => {
     const { local, name, roomId } = h.props
+    // Only presentation waits. Chat and media still use the actual connection state.
+    const displayedConnection = model.connection === "Reconnecting" && !model.notices.includes(null)
+      ? model.selfId === null ? "Connecting" : "Connected"
+      : model.connection
     const remote = others(model.participants, model.selfId)
+    const away = new Set(model.notices)
     const selfStatus = statusOf(local, model)
     const selfSpeaking = model.ownVoice && local.microphoneOn
     // A muted participant's last report can be stale, so only those that
@@ -760,7 +780,7 @@ export const CallNoDeps = CallDef.make({
       kind,
       name,
       self: true,
-      connected: true,
+      away: false,
       status: selfStatus,
       speaking: kind === "camera" && selfSpeaking,
       video: null,
@@ -771,7 +791,7 @@ export const CallNoDeps = CallDef.make({
       kind,
       name: participant.name,
       self: false,
-      connected: participant.connected,
+      away: away.has(participant.id),
       status: participant.status,
       speaking: kind === "camera" && speaking.has(participant.id),
       video: kind === "camera" ? participant.tracks.video : participant.tracks.screenVideo,
@@ -799,8 +819,8 @@ export const CallNoDeps = CallDef.make({
     ]
     const self = model.participants.find((participant) => participant.id === model.selfId)
     const people = [
-      ...(self === undefined ? [] : [{ participant: { ...self, status: selfStatus }, self: true, speaking: selfSpeaking }]),
-      ...remote.map((participant) => ({ participant, self: false, speaking: speaking.has(participant.id) }))
+      ...(self === undefined ? [] : [{ participant: { ...self, status: selfStatus }, self: true, away: false, speaking: selfSpeaking }]),
+      ...remote.map((participant) => ({ participant, self: false, away: away.has(participant.id), speaking: speaking.has(participant.id) }))
     ]
     const audioTracks = remote.flatMap((participant) => [
       ...(participant.tracks.audio === null ? [] : [participant.tracks.audio]),
@@ -821,10 +841,10 @@ export const CallNoDeps = CallDef.make({
           h.span.class("brand-mark").attr("aria-hidden", "true").children("◉"),
           h.span.class("room-name").children(roomId)
         ),
-        h.span.class("connection", model.connection.toLowerCase()).attr("role", "status").children(
-          model.connection === "Connected"
+        h.span.class("connection", displayedConnection.toLowerCase()).attr("role", "status").children(
+          displayedConnection === "Connected"
             ? `${model.participants.length} in the room`
-            : model.connection === "Connecting"
+            : displayedConnection === "Connecting"
             ? "Connecting…"
             : "Reconnecting…"
         ),
