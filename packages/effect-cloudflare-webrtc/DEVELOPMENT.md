@@ -48,7 +48,8 @@ pull requests. The version workflow uses the built-in GitHub token.
    generated Markdown file with the change. Skip this for app-only changes.
 2. On pushes to `main`, Changesets opens or updates a version pull request
    with the accumulated version bump and changelog. Merge it when ready.
-3. Publish a stable GitHub release at the merged commit with a matching
-   tag such as `v1.2.3` for version `1.2.3`. A tag push alone does nothing.
-   The publish workflow checks the tag, builds the library during
-   typechecking, runs unit tests and publishes to npm as `latest`.
+3. After the version PR merges, the workflow on `main` builds the library
+   during typechecking, runs unit tests, and packs the unpublished version.
+   Changesets publishes the package to npm and then creates the GitHub
+   release with a tag such as `effect-cloudflare-webrtc@1.2.3`. Stable
+   versions publish under the `latest` npm tag.
