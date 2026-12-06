@@ -36,7 +36,8 @@ in the app's `.dev.vars`, and never shows the secret. See
 In the npm settings for `effect-cloudflare-webrtc`, add a
 [trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions.
 Use owner `third774`, repository `effect-cloudflare-webrtc`, and workflow
-filename `publish.yml`. Leave the environment blank and allow publishing.
+filename `publish.yml`. Leave the environment blank and use stage-only
+permissions.
 If the package does not exist yet, complete npm's initial package setup
 before configuring trust. No npm token is needed in GitHub.
 
@@ -49,7 +50,7 @@ pull requests. The version workflow uses the built-in GitHub token.
 2. On pushes to `main`, Changesets opens or updates a version pull request
    with the accumulated version bump and changelog. Merge it when ready.
 3. After the version PR merges, the workflow on `main` builds the library
-   during typechecking, runs unit tests, and packs the unpublished version.
-   Changesets publishes the package to npm and then creates the GitHub
-   release with a tag such as `effect-cloudflare-webrtc@1.2.3`. Stable
-   versions publish under the `latest` npm tag.
+   during typechecking, runs unit tests, and stages the packed version on npm.
+4. Review and approve the version with 2FA in
+   [npm Staged Packages](https://www.npmjs.com/settings/third774/staged-packages).
+   Once approved, stable versions publish under the `latest` npm tag.

@@ -1,4 +1,4 @@
-name: Version and publish packages
+name: Version and stage packages
 
 on:
   push:
@@ -83,11 +83,11 @@ jobs:
         with:
           publish-plan-artifact-id: ${{ needs.select-mode.outputs.publish-plan-artifact-id }}
 
-  publish:
+  stage:
     needs: pack
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v6
@@ -105,3 +105,8 @@ jobs:
       - uses: changesets/action/publish@v2.1.2
         with:
           pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}
+          create-github-releases: false
+          push-git-tags: false
+      - name: Link to the npm approval queue
+        run: |
+          echo 'Review and approve the staged release in [npm Staged Packages](https://www.npmjs.com/settings/third774/staged-packages).' >> "$GITHUB_STEP_SUMMARY"
