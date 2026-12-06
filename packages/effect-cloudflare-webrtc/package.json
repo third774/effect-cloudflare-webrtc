@@ -1,6 +1,6 @@
 {
   "name": "effect-cloudflare-webrtc",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "The next version of partytracks, built on Effect. In development.",
   "type": "module",
   "exports": {
