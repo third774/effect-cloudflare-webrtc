@@ -179,6 +179,9 @@ describe("Negotiation", () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
+        // The first track stays, so that the session can negotiate the close.
+        const kept = yield* realtime.push(Stream.make(audio()));
+        yield* waitForTag(kept.state.get, "Published");
         const scope = yield* Scope.make();
         const pushes = yield* Effect.forEach(["a", "b", "c"], (trackName) =>
           realtime.push(Stream.make(audio()), { trackName })
@@ -186,9 +189,6 @@ describe("Negotiation", () => {
         for (const pushed of pushes) {
           yield* waitForTag(pushed.state.get, "Published");
         }
-        // One track stays, so that the session can negotiate the close.
-        const kept = yield* realtime.push(Stream.make(audio()));
-        yield* waitForTag(kept.state.get, "Published");
         const peerConnection = env.peerConnections.latest();
         const stoppedAtOffer: boolean[][] = [];
         peerConnection.onCreateOffer = () => {
@@ -200,11 +200,49 @@ describe("Negotiation", () => {
         yield* advance(20);
         expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(1);
         expect(env.sfu.sessions.get("session-0")?.closed.toSorted()).toEqual([
-          "0",
           "1",
-          "2"
+          "2",
+          "3"
         ]);
-        expect(stoppedAtOffer).toEqual([[true, true, true, false]]);
+        expect(stoppedAtOffer).toEqual([[false, true, true, true]]);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-59 a batch that closes the first media section keeps its transceiver and stops the others, with no offer",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const realtime = yield* RealtimeClient;
+        const scope = yield* Scope.make();
+        const pushes = yield* Effect.forEach(["a", "b"], (trackName) =>
+          realtime.push(Stream.make(audio()), { trackName })
+        ).pipe(Scope.provide(scope));
+        for (const pushed of pushes) {
+          yield* waitForTag(pushed.state.get, "Published");
+        }
+        const kept = yield* realtime.push(Stream.make(audio()));
+        yield* waitForTag(kept.state.get, "Published");
+        const peerConnection = env.peerConnections.latest();
+        peerConnection.operations.length = 0;
+        yield* Scope.close(scope, Exit.void);
+        yield* advance(20);
+        expect(env.sfu.requestsTo("/tracks/close")).toHaveLength(1);
+        expect(env.sfu.requestsTo("/tracks/close")[0]?.body).toEqual({
+          tracks: expect.arrayContaining([{ mid: "0" }, { mid: "1" }]),
+          force: true
+        });
+        expect(peerConnection.transceiver("0").stopped).toBe(false);
+        expect(peerConnection.transceiver("0").direction).toBe("inactive");
+        expect(peerConnection.transceiver("1").stopped).toBe(true);
+        expect(peerConnection.transceiver("2").stopped).toBe(false);
+        expect(peerConnection.operations).toEqual([]);
+        expect((yield* kept.state.get)._tag).toBe("Published");
+        // The session can negotiate again.
+        const next = yield* realtime.push(Stream.make(audio()));
+        yield* waitForTag(next.state.get, "Published");
+        expect(env.peerConnections.created).toHaveLength(1);
       }).pipe(Effect.provide(env.layer));
     }
   );
@@ -303,13 +341,14 @@ describe("Negotiation", () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
+        // The first track stays, so that the session can negotiate the close.
+        const stayingTrack = yield* realtime.push(Stream.make(audio()));
+        yield* waitForTag(stayingTrack.state.get, "Published");
         const closing = yield* Scope.make();
         const closingTrack = yield* realtime
           .push(Stream.make(audio()))
           .pipe(Scope.provide(closing));
-        const stayingTrack = yield* realtime.push(Stream.make(audio()));
         yield* waitForTag(closingTrack.state.get, "Published");
-        yield* waitForTag(stayingTrack.state.get, "Published");
         env.sfu.respondOnce("/tracks/close", {
           status: 503,
           body: { errorCode: "temporarily_unavailable_error" }
@@ -325,7 +364,7 @@ describe("Negotiation", () => {
         expect(closes[1]?.body).toMatchObject({
           force: false,
           sessionDescription: { type: "offer" },
-          tracks: [{ mid: "0" }]
+          tracks: [{ mid: "1" }]
         });
         expect(env.peerConnections.created).toHaveLength(1);
         expect(env.peerConnections.latest().signalingState).toBe("stable");
@@ -423,18 +462,19 @@ describe("Negotiation", () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
+        // The first track stays, so that the session can negotiate the close.
+        const stayingTrack = yield* realtime.push(Stream.make(audio()));
+        yield* waitForTag(stayingTrack.state.get, "Published");
         const closing = yield* Scope.make();
         const closingTrack = yield* realtime
           .push(Stream.make(audio()))
           .pipe(Scope.provide(closing));
-        const stayingTrack = yield* realtime.push(Stream.make(audio()));
         yield* waitForTag(closingTrack.state.get, "Published");
-        yield* waitForTag(stayingTrack.state.get, "Published");
         env.sfu.respondOnce("/tracks/close", {
           status: 200,
           body: {
             requiresImmediateRenegotiation: false,
-            tracks: [{ mid: "0", errorCode: "close_track_error" }]
+            tracks: [{ mid: "1", errorCode: "close_track_error" }]
           }
         });
         yield* Scope.close(closing, Exit.void);

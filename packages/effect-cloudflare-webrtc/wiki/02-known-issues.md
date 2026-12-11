@@ -843,6 +843,33 @@ pushes and pulls of the session started again.
 A pull request now has its own time limit, `pullTimeout`. The other
 requests keep `negotiationTimeout`.
 
+#### BUG-59 A close of the first media section ends the transport (Sure, probe)
+
+Fixed. Tests: `BUG-59 a closed pull in the first media section keeps its
+transceiver, so that the transport stays`, `BUG-59 a batch that closes the
+first media section keeps its transceiver and stops the others, with no
+offer`, and the live test "BUG-59 a closed pull in the first media section
+keeps the connection" (`live/run.ts`).
+
+Found in the app `effect-cloudflare-realtime`: a participant reloaded the
+page and joined again. The other participant did not see the new video for
+about 12 s.
+
+The other participant pulled the old tracks first, so the old audio track
+had mid 0. The first media section has the BUNDLE tag, and it owns the
+transport of the session. The close stopped its transceiver. Chrome then
+removed the transport at once: `connectionState` and `iceConnectionState`
+changed from `connected` to `new` and stayed `new`. No media went in or out,
+and no state was an error, so the session did not end. It was replaced
+only when the pull of the new tracks failed.
+
+The close now keeps the transceiver of the first media section, as it
+keeps the last transceiver (CLOSE-04). It becomes `inactive` with no track,
+the other transceivers of the batch are stopped, and the request has
+`force: true` and no offer. On the real SFU (Chromium), the connection
+stays `connected`, a pushed track keeps its media, and the same session
+pulls again.
+
 ### Other
 
 - A negotiated close that is rolled back and tried again had no test. Two

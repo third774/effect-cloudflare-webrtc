@@ -587,6 +587,12 @@ export const makeNegotiator = (options: {
           // session description has no BUNDLE group"), and the transport of
           // the session ends with its last media section. Thus the last
           // transceiver is not stopped. It becomes inactive and has no track.
+          //
+          // The first media section has the BUNDLE tag and owns the transport.
+          // When it is stopped, the browser removes the transport, and the
+          // connection becomes `new` with no error (BUG-59). Thus the first
+          // transceiver is not stopped either. It is first in the list,
+          // because it is never stopped.
           const transceivers = peerConnection.getTransceivers();
           const closing = transceivers.filter(
             (transceiver) =>
@@ -597,7 +603,16 @@ export const makeNegotiator = (options: {
               transceiver.direction !== "stopped" &&
               !closing.includes(transceiver)
           );
-          const parked = othersStay ? undefined : closing[0];
+          const first = transceivers.find(
+            (transceiver) =>
+              transceiver.mid !== null && transceiver.direction !== "stopped"
+          );
+          const parked =
+            first !== undefined && closing.includes(first)
+              ? first
+              : othersStay
+                ? undefined
+                : closing[0];
           for (const transceiver of closing) {
             if (transceiver === parked) {
               transceiver.direction = "inactive";

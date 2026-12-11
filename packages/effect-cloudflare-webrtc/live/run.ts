@@ -464,6 +464,129 @@ async function runRetriedCloseScenario(
   }
 }
 
+async function runFirstSectionCloseScenario(
+  open: () => Promise<Page>,
+  step: Report
+): Promise<void> {
+  const remote = await open();
+  const local = await open();
+  try {
+    // The pull comes first, so that its media section is the first one of
+    // the session of `local`. That section has the BUNDLE tag.
+    await remote.evaluate(() => window.live.publish("remote"));
+    const remoteTrack = await until(
+      () => remote.evaluate(() => window.live.publishedMetadata[0]),
+      30_000
+    );
+    if (
+      !step(
+        "BUG-59 the remote track is published",
+        remoteTrack !== undefined,
+        await logOf(remote)
+      ) ||
+      remoteTrack === undefined
+    ) {
+      return;
+    }
+    await local.evaluate(
+      (metadata) => window.live.subscribe("remote", metadata),
+      remoteTrack
+    );
+    const pulled = await until(async () => {
+      const result = await local.evaluate(() => window.live.received("remote"));
+      return result.bytes > 0 ? result : undefined;
+    }, 30_000);
+    await local.evaluate(() => window.live.publish("local"));
+    const localTrack = await until(
+      () => local.evaluate(() => window.live.publishedMetadata[0]),
+      30_000
+    );
+    if (
+      !step(
+        "BUG-59 a page pulls a track, then pushes a track",
+        pulled !== undefined && localTrack !== undefined,
+        await logOf(local)
+      ) ||
+      localTrack === undefined
+    ) {
+      return;
+    }
+    await remote.evaluate(
+      (metadata) => window.live.subscribe("local", metadata),
+      localTrack
+    );
+    const watched = await until(async () => {
+      const result = await remote.evaluate(() => window.live.received("local"));
+      return result.bytes > 0 ? result : undefined;
+    }, 30_000);
+    if (
+      !step(
+        "BUG-59 the other page pulls the pushed track",
+        watched !== undefined,
+        await logOf(remote)
+      )
+    ) {
+      return;
+    }
+
+    const session = await local.evaluate(() => window.live.session());
+    const start = (await local.evaluate(() => window.live.history())).length;
+    await local.evaluate(() => window.live.unsubscribe("remote"));
+    const closed = await until(async () => {
+      const entries = (await local.evaluate(() => window.live.history())).slice(
+        start
+      );
+      return entries.some((entry) => isResponseFor(entry, "/tracks/close"))
+        ? entries
+        : undefined;
+    }, 20_000);
+    // Media that the other page gets after the close, from the same session.
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const before = await remote.evaluate(() => window.live.received("local"));
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const after = await remote.evaluate(() => window.live.received("local"));
+    const sessionAfter = await local.evaluate(() => window.live.session());
+    step(
+      "BUG-59 a closed pull in the first media section keeps the connection",
+      closed !== undefined &&
+        sessionAfter.sessionId === session.sessionId &&
+        sessionAfter.connectionState === "connected" &&
+        after.tracks === before.tracks &&
+        after.bytes > before.bytes,
+      `the session was ${
+        sessionAfter.sessionId === session.sessionId ? "kept" : "replaced"
+      }, connection ${sessionAfter.connectionState}, bytes ${before.bytes} -> ${
+        after.bytes
+      } || ${(closed ?? [])
+        .filter((entry) => entry.endpoint.includes("/tracks/close"))
+        .map(
+          (entry) => `${describeEvent(entry)} [${offerSections(entry.body)}]`
+        )
+        .join(" || ")} || ${await logOf(local)}`
+    );
+
+    await local.evaluate(
+      (metadata) => window.live.subscribe("again", metadata),
+      remoteTrack
+    );
+    const again = await until(async () => {
+      const result = await local.evaluate(() => window.live.received("again"));
+      return result.bytes > 0 ? result : undefined;
+    }, 30_000);
+    const sessionAgain = await local.evaluate(() => window.live.session());
+    step(
+      "BUG-59 the same session pulls the track again after the close",
+      again !== undefined && sessionAgain.sessionId === session.sessionId,
+      `the session was ${
+        sessionAgain.sessionId === session.sessionId ? "kept" : "replaced"
+      } || ${await logOf(local)}`
+    );
+  } finally {
+    await remote.close();
+    await local.close();
+  }
+}
+
 async function runBrowser(
   name: string,
   type: BrowserType,
@@ -738,11 +861,12 @@ async function runBrowser(
       problems.map(describeEvent).join(" || ")
     );
 
-    // The scenarios of BUG-56, BUG-57, and BUG-22 use the Effect API.
+    // The scenarios of BUG-56, BUG-57, BUG-22, and BUG-59 use the Effect API.
     if (api === "effect") {
       await runBatchCloseScenario(open, step);
       await runFailedPushScenario(open, step);
       await runRetriedCloseScenario(open, step);
+      await runFirstSectionCloseScenario(open, step);
     }
   } catch (error) {
     step("the test ran", false, String(error));

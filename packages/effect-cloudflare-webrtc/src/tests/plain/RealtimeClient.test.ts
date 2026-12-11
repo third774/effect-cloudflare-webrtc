@@ -49,9 +49,6 @@ describe("plain createRealtimeClient", () => {
       sessionId: "session-0"
     });
 
-    // A second track stays, so that the session can negotiate the close.
-    const kept = realtime.push(audio());
-    await until(() => kept.metadata.get());
     await pushed.close();
     await until(() => sfu.requestsTo("/tracks/close").length === 1);
     expect(pushed.state.get()).toEqual({ _tag: "Closed" });

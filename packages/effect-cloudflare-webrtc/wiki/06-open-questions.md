@@ -95,6 +95,12 @@ Found on 2026-12-02 with a real SFU. The details are in
 | The last transceiver of a session is not stopped when its track is closed. It becomes `inactive` with no track, and the track is closed with `force: true` and no offer. | A browser cannot make an offer with no active media section, and the transport of the session ends with its last media section.                                                    |
 | `NoDataSent` and the option `dataSentTimeout` do not exist. A new push state `WaitingForData` has the transceiver and no time limit.                                     | A track of an audio context sends no data before the first user gesture. To close and push such a track again does not help. BUG-13 is corrected because the state is now visible. |
 
+### Changes found in the app
+
+| Change                                                                                                                                                                    | Reason                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| The first transceiver of a session is not stopped when its track is closed. It becomes `inactive` with no track, and the track is closed with `force: true` and no offer. | The first media section has the BUNDLE tag. A browser removes the transport of the session when it is stopped (BUG-59). |
+
 ### Changes in part 3 (plain API, React, server)
 
 Found on 2026-12-02. Tell me if one must be different.

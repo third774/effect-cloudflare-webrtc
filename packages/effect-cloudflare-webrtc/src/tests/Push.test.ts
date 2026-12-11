@@ -406,24 +406,24 @@ describe("Push", () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
+        // The first track stays, so that the session can negotiate the close.
+        const kept = yield* realtime.push(Stream.make(audio()));
+        yield* waitFor(kept, "Published");
         const scope = yield* Scope.make();
         const pushed = yield* realtime
           .push(Stream.make(audio()))
           .pipe(Scope.provide(scope));
         yield* waitFor(pushed, "Published");
-        // A second track stays, so that the session can negotiate the close.
-        const kept = yield* realtime.push(Stream.make(audio()));
-        yield* waitFor(kept, "Published");
         const peerConnection = env.peerConnections.latest();
         peerConnection.operations.length = 0;
         yield* Scope.close(scope, Exit.void);
         yield* advance(10);
         expect(env.sfu.requestsTo("/tracks/close")[0]?.body).toEqual({
           sessionDescription: { type: "offer", sdp: "{}" },
-          tracks: [{ mid: "0" }],
+          tracks: [{ mid: "1" }],
           force: false
         });
-        expect(peerConnection.transceiver("0").stopped).toBe(true);
+        expect(peerConnection.transceiver("1").stopped).toBe(true);
         expect(peerConnection.operations).toEqual([
           "createOffer",
           "setLocalDescription:offer",

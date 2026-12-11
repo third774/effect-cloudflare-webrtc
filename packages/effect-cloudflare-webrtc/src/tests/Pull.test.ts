@@ -519,20 +519,54 @@ describe("Pull", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
       const realtime = yield* RealtimeClient;
+      // The first track stays, so that the session can negotiate the close.
+      const kept = yield* realtime.pull(remote("screen"));
+      yield* waitFor(kept, "Live");
       const scope = yield* Scope.make();
       const pulled = yield* realtime
         .pull(remote("camera"))
         .pipe(Scope.provide(scope));
       yield* waitFor(pulled, "Live");
-      // A second track stays, so that the session can negotiate the close.
-      const kept = yield* realtime.pull(remote("screen"));
-      yield* waitFor(kept, "Live");
       yield* Scope.close(scope, Exit.void);
       yield* advance(10);
-      expect(env.sfu.sessions.get("session-0")?.closed).toEqual(["0"]);
-      expect(env.peerConnections.latest().transceiver("0").stopped).toBe(true);
+      expect(env.sfu.sessions.get("session-0")?.closed).toEqual(["1"]);
+      expect(env.peerConnections.latest().transceiver("1").stopped).toBe(true);
     }).pipe(Effect.provide(env.layer));
   });
+
+  it.effect(
+    "BUG-59 a closed pull in the first media section keeps its transceiver, so that the transport stays",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const realtime = yield* RealtimeClient;
+        const scope = yield* Scope.make();
+        const pulled = yield* realtime
+          .pull(remote("camera"))
+          .pipe(Scope.provide(scope));
+        yield* waitFor(pulled, "Live");
+        const kept = yield* realtime.pull(remote("screen"));
+        yield* waitFor(kept, "Live");
+        const peerConnection = env.peerConnections.latest();
+        peerConnection.operations.length = 0;
+        yield* Scope.close(scope, Exit.void);
+        yield* advance(10);
+        // The first media section has the BUNDLE tag. A browser removes the
+        // transport when its transceiver is stopped. Thus the track is closed
+        // with no offer, and the transceiver stays with no direction.
+        expect(env.sfu.requestsTo("/tracks/close")[0]?.body).toEqual({
+          tracks: [{ mid: "0" }],
+          force: true
+        });
+        const first = peerConnection.transceiver("0");
+        expect(first.stopped).toBe(false);
+        expect(first.direction).toBe("inactive");
+        expect(peerConnection.operations).toEqual([]);
+        expect((yield* kept.state.get)._tag).toBe("Live");
+        expect(env.peerConnections.created).toHaveLength(1);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
 
   it.effect(
     "BUG-12 a failed pull request is shown in the state and tried again",
