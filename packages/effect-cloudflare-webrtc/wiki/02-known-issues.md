@@ -870,6 +870,44 @@ the other transceivers of the batch are stopped, and the request has
 stays `connected`, a pushed track keeps its media, and the same session
 pulls again.
 
+#### BUG-60 In Firefox, a video push after a video pull gets error 500 (Sure, probe)
+
+Temporary fix with the new option `reserveVideoSection` (default: true in
+Firefox). Tests: `BUG-60 with reserveVideoSection, the session pushes a
+video section with no track before the first pull`, `BUG-60 the reserved
+video section stays when the tracks of the session close`, `BUG-60 the
+reserved video section is tried again on the same session after a 503`,
+`BUG-60 a session whose reserved video section is refused is replaced`, and
+the live test "BUG-59 a page pulls a track, then pushes a track"
+(`live/run.ts`) in Firefox.
+
+Found with the live test of BUG-59 in Firefox 159. A session pulled a video
+track, then pushed a video track. The SFU answered the push `tracks/new`
+with `500 internal_error "Backend error"`, also after 3 retries. The new
+session pulled first again, and failed in the same way. Chromium and
+WebKit were not affected, and a push before the pull worked in Firefox.
+
+The pulled track's media section has the payload types of the SFU. In the
+offer of the push, Firefox gave the new video section its own payload
+types. Some numbers then had a different codec in each section: for
+example, PT 125 was H264 in the first section and rtx in the new section.
+Chromium uses the numbers that the connection already has. A probe that
+changed the payload types of the new section to agree got `200`, but the
+SFU's answers changed the numbers again in longer sequences, so this is not
+a fix.
+
+The fix: each session first pushes a `sendonly` video section with no track
+(SFU track `reserved-video-section`), before the session is open. The SFU
+then uses the payload types of that section for the video tracks that it
+offers later. With this order, a sequence of 11 pushes and pulls got `200`
+in Firefox and Chromium, and a viewer decoded each pushed track. The
+section sends no packets, and it is never closed, so it stays the first
+media section (BUG-59). Its exchange is tried again as a push exchange is
+(BUG-57). An audio section first does not prevent the error.
+
+This is temporary. The SFU must not answer `500` to this offer. When the SFU
+accepts it, remove the option.
+
 ### Other
 
 - A negotiated close that is rolled back and tried again had no test. Two

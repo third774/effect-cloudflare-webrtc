@@ -192,6 +192,8 @@ interface RealtimeConfig {
   readonly sessionIdleTimeout?: Duration.Input;
   /** A session must stay connected for this time before the retry delay starts again from its first value. Default: 10 s (BUG-07). */
   readonly sessionStableAfter?: Duration.Input;
+  /** Each session first pushes a video section with no track. Default: true in Firefox, false in other browsers (BUG-60). */
+  readonly reserveVideoSection?: boolean;
 }
 ```
 

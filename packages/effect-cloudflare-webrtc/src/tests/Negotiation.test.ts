@@ -248,6 +248,124 @@ describe("Negotiation", () => {
   );
 
   it.effect(
+    "BUG-60 with reserveVideoSection, the session pushes a video section with no track before the first pull",
+    () => {
+      const env = makeTestEnvironment({ reserveVideoSection: true });
+      return Effect.gen(function* () {
+        const realtime = yield* RealtimeClient;
+        const pulled = yield* realtime.pull(remote("camera"));
+        const live = yield* waitForTag(pulled.state.get, "Live");
+        const requests = env.sfu.requestsTo("/tracks/new");
+        expect(requests).toHaveLength(2);
+        expect(requests[0]?.body).toEqual({
+          sessionDescription: { type: "offer", sdp: "{}" },
+          tracks: [
+            { location: "local", trackName: "reserved-video-section", mid: "0" }
+          ]
+        });
+        expect(requests[1]?.body).toMatchObject({
+          tracks: [{ location: "remote", trackName: "camera" }]
+        });
+        const peerConnection = env.peerConnections.latest();
+        const reserved = peerConnection.transceiver("0");
+        expect(reserved.direction).toBe("sendonly");
+        expect(reserved.sender.track).toBe(null);
+        expect(live.transceiver).not.toBe(reserved);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-60 the reserved video section stays when the tracks of the session close",
+    () => {
+      const env = makeTestEnvironment({ reserveVideoSection: true });
+      return Effect.gen(function* () {
+        const realtime = yield* RealtimeClient;
+        const scope = yield* Scope.make();
+        const pushed = yield* realtime
+          .push(Stream.make(audio()), { trackName: "mic" })
+          .pipe(Scope.provide(scope));
+        const published = yield* waitForTag(pushed.state.get, "Published");
+        expect(published.metadata).toMatchObject({ trackName: "mic" });
+        const peerConnection = env.peerConnections.latest();
+        yield* Scope.close(scope, Exit.void);
+        yield* advance(20);
+        expect(env.sfu.requestsTo("/tracks/close")[0]?.body).toMatchObject({
+          tracks: [{ mid: "1" }],
+          force: false
+        });
+        expect(peerConnection.transceiver("1").stopped).toBe(true);
+        expect(peerConnection.transceiver("0").stopped).toBe(false);
+        expect(peerConnection.transceiver("0").direction).toBe("sendonly");
+        // The session can negotiate again.
+        const next = yield* realtime.push(Stream.make(audio()));
+        yield* waitForTag(next.state.get, "Published");
+        expect(env.peerConnections.created).toHaveLength(1);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-60 the reserved video section is tried again on the same session after a 503",
+    () => {
+      const env = makeTestEnvironment({
+        reserveVideoSection: true,
+        trackRetry: Schedule.spaced("10 millis")
+      });
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", {
+          status: 503,
+          body: {
+            errorCode: "temporarily_unavailable_error",
+            errorDescription: "Try again"
+          }
+        });
+        const realtime = yield* RealtimeClient;
+        const pulled = yield* realtime.pull(remote("camera"));
+        yield* waitForTag(pulled.state.get, "Live", 600);
+        expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(1);
+        expect(env.peerConnections.created).toHaveLength(1);
+        const reserved = env.sfu
+          .requestsTo("/tracks/new")
+          .map(({ body }) => body)
+          .filter((body) =>
+            JSON.stringify(body).includes("reserved-video-section")
+          );
+        expect(reserved).toHaveLength(2);
+        expect(env.peerConnections.latest().getTransceivers()).toHaveLength(2);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "BUG-60 a session whose reserved video section is refused is replaced",
+    () => {
+      const env = makeTestEnvironment({
+        reserveVideoSection: true,
+        sessionRetry: Schedule.spaced("10 millis")
+      });
+      return Effect.gen(function* () {
+        env.sfu.respondOnce("/tracks/new", {
+          status: 406,
+          body: {
+            errorCode: "invalid_session_description",
+            errorDescription: "Refused"
+          }
+        });
+        const realtime = yield* RealtimeClient;
+        const pulled = yield* realtime.pull(remote("camera"));
+        yield* waitForTag(pulled.state.get, "Live", 600);
+        expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
+        expect(env.peerConnections.created).toHaveLength(2);
+        expect(env.peerConnections.created[0]?.signalingState).toBe("closed");
+        expect(env.peerConnections.latest().transceiver("0").sender.track).toBe(
+          null
+        );
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
     "CLOSE-01 BUG-21 a track is closed also when the connection is not connected",
     () => {
       const env = makeTestEnvironment();

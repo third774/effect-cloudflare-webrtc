@@ -114,23 +114,24 @@ microphone and the audio sink stop.
 
 The options are all optional:
 
-| Option                   | Default         | What it does                                                                                                                           |
-| ------------------------ | --------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `prefix`                 | `"/realtime"`   | The path or the full URL of the server route.                                                                                          |
-| `credentials`            | `"same-origin"` | The `credentials` of `fetch`. Use `"include"` for a route on a different origin.                                                       |
-| `headers`                | none            | Headers for each request. A function is called for each request, for example for a token that changes.                                 |
-| `apiExtraParams`         | none            | Added to the query string of each request.                                                                                             |
-| `iceServers`             | none            | Use these ICE servers, and do not request them from the route.                                                                         |
-| `tracePropagation`       | `true`          | Adds `traceparent` and `b3` headers to each request. Set it to `false` for a route on a different origin that does not allow them.     |
-| `sessionRetry`           | see below       | The retry policy when the session cannot be made or fails. A `Schedule` that gets the error as its input.                              |
-| `trackRetry`             | see below       | The retry policy of each push and each pull.                                                                                           |
-| `negotiationTimeout`     | 5 s             | The time limit of each API request (but not of a pull), of each SDP call of the browser, and of the wait for a stable signaling state. |
-| `pullTimeout`            | 15 s            | The time limit of a pull request. The SFU answers only when each track has media, or after about 8 s.                                  |
-| `iceDisconnectedTimeout` | 7 s             | How long the ICE connection can stay `disconnected` before the session is replaced.                                                    |
-| `sessionIdleTimeout`     | 5 s             | How long the session stays open after the last push or pull closes.                                                                    |
-| `sessionStableAfter`     | 10 s            | How long a session must stay connected before the retry delay starts again from its first value.                                       |
-| `maxBatchSize`           | 32              | The maximum number of tracks in one request (1 to 64).                                                                                 |
-| `maxApiHistory`          | 100             | How many API requests and responses `realtime.history` keeps.                                                                          |
+| Option                   | Default         | What it does                                                                                                                            |
+| ------------------------ | --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix`                 | `"/realtime"`   | The path or the full URL of the server route.                                                                                           |
+| `credentials`            | `"same-origin"` | The `credentials` of `fetch`. Use `"include"` for a route on a different origin.                                                        |
+| `headers`                | none            | Headers for each request. A function is called for each request, for example for a token that changes.                                  |
+| `apiExtraParams`         | none            | Added to the query string of each request.                                                                                              |
+| `iceServers`             | none            | Use these ICE servers, and do not request them from the route.                                                                          |
+| `tracePropagation`       | `true`          | Adds `traceparent` and `b3` headers to each request. Set it to `false` for a route on a different origin that does not allow them.      |
+| `sessionRetry`           | see below       | The retry policy when the session cannot be made or fails. A `Schedule` that gets the error as its input.                               |
+| `trackRetry`             | see below       | The retry policy of each push and each pull.                                                                                            |
+| `negotiationTimeout`     | 5 s             | The time limit of each API request (but not of a pull), of each SDP call of the browser, and of the wait for a stable signaling state.  |
+| `pullTimeout`            | 15 s            | The time limit of a pull request. The SFU answers only when each track has media, or after about 8 s.                                   |
+| `iceDisconnectedTimeout` | 7 s             | How long the ICE connection can stay `disconnected` before the session is replaced.                                                     |
+| `sessionIdleTimeout`     | 5 s             | How long the session stays open after the last push or pull closes.                                                                     |
+| `sessionStableAfter`     | 10 s            | How long a session must stay connected before the retry delay starts again from its first value.                                        |
+| `maxBatchSize`           | 32              | The maximum number of tracks in one request (1 to 64).                                                                                  |
+| `maxApiHistory`          | 100             | How many API requests and responses `realtime.history` keeps.                                                                           |
+| `reserveVideoSection`    | Firefox: true   | Each session first pushes a video section with no track. In Firefox, this prevents an SFU error when a video push follows a video pull. |
 
 The default retry policy is `defaultRetrySchedule`: the first delay is
 250 ms, each delay is two times the delay before it, the maximum delay is

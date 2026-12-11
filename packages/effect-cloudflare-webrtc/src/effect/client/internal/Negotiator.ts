@@ -78,6 +78,14 @@ export interface Negotiator {
   readonly update: (
     track: UpdateTrackRequest
   ) => Effect.Effect<void, ApiError | TrackError>;
+  /**
+   * Pushes a video media section that has no track (BUG-60). It must be the
+   * first exchange of the session. The section is never closed.
+   */
+  readonly reserveVideoSection: Effect.Effect<
+    void,
+    ApiError | NegotiationOutcomeUnknown
+  >;
 }
 
 class PushRequest extends Request.TaggedClass("PushRequest")<
@@ -116,6 +124,9 @@ const closeRetries = 5;
 // How many times the exchange of a push is tried again with the same
 // transceivers after an error of the SFU.
 const pushExchangeRetries = 3;
+
+// The SFU track of the reserved video section. It has no media.
+const reservedVideoTrackName = "reserved-video-section";
 
 const trackError = (result: TrackResult, errorCode: string) =>
   new TrackError({
@@ -692,7 +703,92 @@ export const makeNegotiator = (options: {
         Effect.asVoid
       );
 
+    // --- Reserved video section ---------------------------------------------
+
+    // After the session pulls a video track, its first media section has the
+    // payload types of the SFU. Firefox gives a new video section its own
+    // payload types, and some of these numbers are used by the first section
+    // for a different codec. The SFU answers such an offer with error 500
+    // (BUG-60). When the session pushes a video section first, the SFU uses
+    // the payload types of that section for the video tracks that it offers
+    // later, and the numbers agree.
+    const reserveVideoSection = queue
+      .withPermit(
+        Effect.gen(function* () {
+          const transceiver = peerConnection.addTransceiver("video", {
+            direction: "sendonly"
+          });
+          const exchange = Effect.gen(function* () {
+            const offer = yield* sdp("createOffer", () =>
+              peerConnection.createOffer()
+            );
+            yield* sdp("setLocalDescription", () =>
+              peerConnection.setLocalDescription(offer)
+            );
+            const response = yield* api
+              .pushTracks(auth, offer.sdp ?? "", [
+                {
+                  trackName: reservedVideoTrackName,
+                  mid: transceiver.mid ?? ""
+                }
+              ])
+              .pipe(exchangeRequest("tracks/new"));
+            const failed = response.tracks?.find(
+              (track) => track.errorCode !== undefined
+            );
+            if (failed?.errorCode !== undefined) {
+              return yield* Effect.fail(trackError(failed, failed.errorCode));
+            }
+            const answer = yield* answerOf("tracks/new", response);
+            yield* sdp("setRemoteDescription", () =>
+              peerConnection.setRemoteDescription(answer)
+            );
+            yield* waitForStableSignalingState;
+          });
+
+          // The same retry rule as the exchange of a push: the retry uses the
+          // same transceiver, and the session is replaced after the retries.
+          const retryDelay = yield* Schedule.toStepWithSleep(config.trackRetry);
+          let attempt = 0;
+          while (true) {
+            const result = yield* Effect.result(exchange);
+            if (result._tag === "Success") return;
+            const error = result.failure;
+            const action = errorAction(error);
+            if (peerConnection.signalingState === "have-local-offer") {
+              yield* sdp("rollback", () =>
+                peerConnection.setLocalDescription({ type: "rollback" })
+              );
+            }
+            const next =
+              action === "Retry" &&
+              attempt < pushExchangeRetries &&
+              peerConnection.signalingState === "stable" &&
+              (yield* Pull.matchEffect(retryDelay(error), {
+                onSuccess: () => Effect.succeed(true),
+                onFailure: (cause) => Effect.die(cause),
+                onDone: () => Effect.succeed(false)
+              }));
+            if (!next) {
+              return yield* Effect.fail(
+                error._tag === "TrackError"
+                  ? unknown("tracks/new")(error)
+                  : error
+              );
+            }
+            attempt += 1;
+          }
+        })
+      )
+      .pipe(
+        Effect.annotateLogs({ sessionId: auth.sessionId }),
+        Effect.withSpan("realtime.reserveVideoSection", {
+          attributes: { sessionId: auth.sessionId }
+        })
+      );
+
     return {
+      reserveVideoSection,
       push: (input) =>
         acquireRequest(
           (abandoned) =>

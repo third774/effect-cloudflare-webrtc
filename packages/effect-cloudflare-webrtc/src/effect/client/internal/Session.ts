@@ -185,6 +185,14 @@ export const makeSessionManager = (
         scope,
         transceivers
       });
+      // Before the session is open, so that no push or pull comes first.
+      if (config.reserveVideoSection) {
+        yield* negotiator.reserveVideoSection.pipe(
+          Effect.catchTag("NegotiationOutcomeUnknown", (error) =>
+            Effect.fail(new UnstableEnd({ error }))
+          )
+        );
+      }
 
       // The key of a pull is the track. The first pull of a key supplies the
       // request, which also has the first simulcast layer.

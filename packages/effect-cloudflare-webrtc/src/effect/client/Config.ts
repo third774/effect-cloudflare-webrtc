@@ -68,6 +68,14 @@ export interface RealtimeConfig {
    * the session starts again from its first value. Default: 10 s.
    */
   readonly sessionStableAfter?: Duration.Input;
+  /**
+   * Each session first pushes a video media section that has no track,
+   * before any other push or pull. Then a video track that the session
+   * pushes after it pulled a video track does not get the error 500 of the
+   * SFU in Firefox (BUG-60). The section sends no media. Default: true in
+   * Firefox, false in other browsers.
+   */
+  readonly reserveVideoSection?: boolean;
 }
 
 const maxRetryDelay = Duration.seconds(10);
@@ -96,7 +104,12 @@ export interface ResolvedConfig {
   readonly maxBatchSize: number;
   readonly sessionIdleTimeout: Duration.Duration;
   readonly sessionStableAfter: Duration.Duration;
+  readonly reserveVideoSection: boolean;
 }
+
+/** Firefox on desktop and Android. Firefox on iOS uses WebKit. */
+const isFirefox = () =>
+  typeof navigator !== "undefined" && /\bFirefox\//.test(navigator.userAgent);
 
 const duration = (
   input: Duration.Input | undefined,
@@ -139,6 +152,7 @@ export function resolveConfig(config: RealtimeConfig = {}): ResolvedConfig {
     sessionStableAfter: duration(
       config.sessionStableAfter,
       Duration.seconds(10)
-    )
+    ),
+    reserveVideoSection: config.reserveVideoSection ?? isFirefox()
   };
 }
