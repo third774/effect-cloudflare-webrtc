@@ -38,6 +38,10 @@ export interface MediaDevicesBackend {
   ) => Effect.Effect<MediaStream, MediaAccessError>;
   /** Each time the page becomes visible. */
   readonly pageVisible: Stream.Stream<unknown>;
+  /** Makes a new media stream that contains the tracks. */
+  readonly createMediaStream: (
+    tracks: ReadonlyArray<MediaStreamTrack>
+  ) => MediaStream;
 }
 
 export const sameDevice = (a: MediaDeviceInfo, b: MediaDeviceInfo) =>
@@ -118,6 +122,10 @@ export class MediaDevices extends Context.Service<
     ) => Effect.Effect<MediaStream, MediaAccessError, Scope.Scope>;
     /** Each time the page becomes visible. */
     readonly pageVisible: Stream.Stream<void>;
+    /** Makes a new media stream that contains the tracks. */
+    readonly createMediaStream: (
+      tracks: ReadonlyArray<MediaStreamTrack>
+    ) => Effect.Effect<MediaStream>;
   }
 >()("effect-cloudflare-webrtc/MediaDevices") {
   static layerBackend = (
@@ -187,7 +195,9 @@ const make = (backend: MediaDevicesBackend) =>
         acquireMediaStream(backend.getUserMedia(constraints)),
       getDisplayMedia: (options) =>
         acquireMediaStream(backend.getDisplayMedia(options)),
-      pageVisible: Stream.map(backend.pageVisible, () => undefined)
+      pageVisible: Stream.map(backend.pageVisible, () => undefined),
+      createMediaStream: (tracks) =>
+        Effect.sync(() => backend.createMediaStream(tracks))
     });
   });
 
@@ -236,5 +246,6 @@ const browserBackend: MediaDevicesBackend = {
     Stream.fromEventListener(document, "visibilitychange").pipe(
       Stream.filter(() => document.visibilityState === "visible")
     )
-  )
+  ),
+  createMediaStream: (tracks) => new MediaStream([...tracks])
 };

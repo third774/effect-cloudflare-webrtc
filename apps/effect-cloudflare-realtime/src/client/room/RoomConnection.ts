@@ -15,8 +15,9 @@ import {
   socketProtocol,
   traceparentParam
 } from "#domain/Protocol"
-import { Cause, Clock, Context, Data, Effect, Exit, Layer, Option, Queue, Schedule, Schema, Stream } from "effect"
+import { Cause, Clock, Context, Data, Effect, Exit, Layer, Option, Queue, Random, Schedule, Schema, Stream } from "effect"
 import { HttpTraceContext } from "effect/http"
+import { RoomBrowser, type RoomSocket } from "./RoomBrowser.ts"
 
 export const ConnectionEvent = Schema.TaggedUnion({
   Connecting: {},
@@ -48,8 +49,8 @@ const decodeServerMessage = Schema.decodeUnknownOption(ServerMessageJson)
 // expires a silent participant at 30 seconds.
 const silenceLimitMillis = heartbeatIntervalMillis * 2.5
 
-const socketUrl = (roomId: RoomId, name: string, traceparent: string | undefined) => {
-  const url = new URL(`/api/rooms/${roomId}/ws`, window.location.href)
+const socketUrl = (pageUrl: string, roomId: RoomId, name: string, traceparent: string | undefined) => {
+  const url = new URL(`/api/rooms/${roomId}/ws`, pageUrl)
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
   url.searchParams.set("name", name)
   if (traceparent !== undefined) url.searchParams.set(traceparentParam, traceparent)
@@ -82,12 +83,13 @@ export class RoomConnection extends Context.Service<RoomConnection, {
   // closed is dropped.
   readonly reportSpeech: Effect.Effect<void>
 }>()("calls/RoomConnection") {
-  static readonly layer = Layer.sync(RoomConnection, () => {
-    let socket: WebSocket | null = null
+  static readonly layer = Layer.effect(RoomConnection, Effect.gen(function*() {
+    const browser = yield* RoomBrowser
+    let socket: RoomSocket | null = null
     let announcement: Announcement | null = null
 
     const sendNow = (message: ClientMessage) => {
-      if (socket === null || socket.readyState !== WebSocket.OPEN) return false
+      if (socket === null || !socket.isOpen()) return false
       socket.send(encodeClientMessage(message))
       return true
     }
@@ -107,64 +109,65 @@ export class RoomConnection extends Context.Service<RoomConnection, {
           if (opening.status._tag === "Started") opening.end(clock.currentTimeNanosUnsafe(), exit)
         }
         yield* Effect.addFinalizer(() => Effect.sync(() => endOpening(Exit.interrupt())))
-        const url = socketUrl(roomId, name, HttpTraceContext.toHeaders(opening).traceparent)
-        const ws = yield* Effect.acquireRelease(
-          Effect.sync(() => new WebSocket(url, protocols(resume.current))),
+        const url = socketUrl(browser.pageUrl(), roomId, name, HttpTraceContext.toHeaders(opening).traceparent)
+        // Events of a socket whose session ended change nothing.
+        let active = true
+        let lastHeardAt = Date.now()
+        const closed = () => Queue.failCauseUnsafe(queue, Cause.fail(new SocketClosed()))
+        const ws: RoomSocket = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            browser.openSocket(url, protocols(resume.current), {
+              onOpen: () => {
+                socket = ws
+                lastHeardAt = Date.now()
+                endOpening(Exit.void)
+                if (announcement !== null) sendNow(ClientMessage.cases.Announced.make(announcement))
+              },
+              onMessage: (data) => {
+                lastHeardAt = Date.now()
+                if (typeof data !== "string" || data === heartbeatResponse) return
+                Option.match(decodeServerMessage(data), {
+                  onNone: () => console.warn("Dropped an invalid message from the room"),
+                  onSome: (message) => {
+                    if (message._tag === "Welcomed") {
+                      resume.current = { participantId: message.selfId, token: message.resumeToken }
+                    }
+                    Queue.offerUnsafe(queue, ConnectionEvent.cases.Received.make({ message }))
+                  }
+                })
+              },
+              onClose: (code) => {
+                if (!active) return
+                // The room removed the participant, so the next socket joins anew.
+                if (code === closeCodes.removed) resume.current = null
+                opening.attribute("websocket.close.code", code)
+                endOpening(Exit.fail(new SocketClosed()))
+                closed()
+              }
+            })
+          ),
           (ws) =>
             Effect.sync(() => {
               if (socket === ws) socket = null
               ws.close(closeCodes.left, "Left the room")
             })
         )
-        // Events of a socket whose session ended change nothing.
-        let active = true
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             active = false
           })
         )
-        let lastHeardAt = Date.now()
-        const closed = () => Queue.failCauseUnsafe(queue, Cause.fail(new SocketClosed()))
         // A page that closes or reloads leaves the room. Without this, the
         // browser sends 1001 and the room keeps the participant until it
         // times out.
-        const leaveOnPageHide = () => ws.close(closeCodes.left, "Left the page")
-        window.addEventListener("pagehide", leaveOnPageHide)
-        yield* Effect.addFinalizer(() => Effect.sync(() => window.removeEventListener("pagehide", leaveOnPageHide)))
-        ws.addEventListener("open", () => {
-          socket = ws
-          lastHeardAt = Date.now()
-          endOpening(Exit.void)
-          if (announcement !== null) sendNow(ClientMessage.cases.Announced.make(announcement))
-        })
-        ws.addEventListener("message", (event) => {
-          lastHeardAt = Date.now()
-          if (typeof event.data !== "string" || event.data === heartbeatResponse) return
-          Option.match(decodeServerMessage(event.data), {
-            onNone: () => console.warn("Dropped an invalid message from the room"),
-            onSome: (message) => {
-              if (message._tag === "Welcomed") {
-                resume.current = { participantId: message.selfId, token: message.resumeToken }
-              }
-              Queue.offerUnsafe(queue, ConnectionEvent.cases.Received.make({ message }))
-            }
-          })
-        })
-        ws.addEventListener("close", (event) => {
-          if (!active) return
-          // The room removed the participant, so the next socket joins anew.
-          if (event.code === closeCodes.removed) resume.current = null
-          opening.attribute("websocket.close.code", event.code)
-          endOpening(Exit.fail(new SocketClosed()))
-          closed()
-        })
+        yield* browser.onPageHide(() => ws.close(closeCodes.left, "Left the page"))
         // Also ends a socket that hangs while it connects.
         yield* Effect.sync(() => {
           if (Date.now() - lastHeardAt > silenceLimitMillis) {
             if (socket === ws) socket = null
             ws.close(closeCodes.heartbeatTimedOut, "The room did not answer")
             closed()
-          } else if (ws.readyState === WebSocket.OPEN) {
+          } else if (ws.isOpen()) {
             ws.send(heartbeatRequest)
           }
         }).pipe(
@@ -186,12 +189,12 @@ export class RoomConnection extends Context.Service<RoomConnection, {
           let failures = 0
           return Stream.suspend(() => {
             let welcomedAt: number | undefined
-            const wait = Effect.suspend(() => {
+            const wait = Effect.gen(function*() {
               // A flapping socket may open and close repeatedly. Only a
               // stable room session earns another immediate retry.
               if (welcomedAt !== undefined && Date.now() - welcomedAt >= 5000) failures = 0
-              const delay = retryDelay(failures++, Math.random())
-              return delay === 0 ? Effect.void : Effect.sleep(delay)
+              const delay = retryDelay(failures++, yield* Random.next)
+              if (delay > 0) yield* Effect.sleep(delay)
             })
             return attempt(roomId, name, resume).pipe(
               Stream.tap((event) => Effect.sync(() => {
@@ -214,5 +217,5 @@ export class RoomConnection extends Context.Service<RoomConnection, {
         yield* send(ClientMessage.cases.Spoke.make(traced(yield* currentTraceparent)))
       }).pipe(Effect.withSpan("RoomConnection.reportSpeech", { kind: "producer" }))
     })
-  })
+  }))
 }

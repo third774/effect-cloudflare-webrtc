@@ -16,8 +16,6 @@ import { advance, eventually, eventuallyEffect } from "./helpers";
 
 import type { AudioSinkElement } from "../effect/client/index";
 
-globalThis.MediaStream = FakeMediaStream;
-
 class FakeAudioElement extends EventTarget implements AudioSinkElement {
   /** Each assignment of `srcObject`. */
   assignments = 0;

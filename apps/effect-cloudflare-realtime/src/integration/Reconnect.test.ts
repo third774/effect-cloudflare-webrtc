@@ -7,12 +7,13 @@ import {
   parseResumeProtocol,
   type Resume
 } from "#domain/Protocol"
-import { Effect, Fiber, Stream, type Scope } from "effect"
+import { Effect, Fiber, Layer, Stream, type Scope } from "effect"
 import { ShardingConfig } from "effect/cluster"
 import fc from "fast-check"
 import { expect, it, vi } from "vitest"
 import { makeObject, welcomeOf } from "../worker/room/RoomFixture.ts"
 import { CheckPresencePayload } from "../worker/room/RoomEntity.ts"
+import { type FakeRoomSocket, makeRoomBrowser } from "../client/room/RoomBrowserFixture.ts"
 import { RoomConnection } from "../client/room/RoomConnection.ts"
 
 const scenario = (body: (r: Awaited<ReturnType<typeof setup>>) => Promise<void>) =>
@@ -209,59 +210,46 @@ async function browserDrop(silent: boolean, checkAt: number, latency: number) {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] })
   try {
     await scenario(async (r) => {
-      const attempts: Socket[] = []
       let resumed: Promise<ReturnType<typeof welcomeOf>> | undefined
-      class Socket extends EventTarget {
-        static OPEN = 1
-        readyState = 0
-        constructor(
-          _url: string,
-          readonly protocols: string[]
-        ) {
-          super()
-          attempts.push(this)
+      const accept = async (socket: FakeRoomSocket, id: string) => {
+        const welcome = await r.join(id, parseResumeProtocol(socket.protocols.join(",")))
+        socket.open()
+        socket.receive(JSON.stringify(welcome))
+        return welcome
+      }
+      const browser = makeRoomBrowser({
+        onCreate: (socket) => {
           // Start the handshake delay when the browser retries, independently
           // of when the room runs its presence check.
-          if (attempts.length === 2) {
+          if (browser.sockets.length === 2) {
             setTimeout(() => {
-              resumed = this.accept("second")
+              resumed = accept(socket, "second")
             }, latency)
           }
-        }
-        send(message: string) {
-          if (this !== attempts[0] && message === heartbeatRequest) {
-            r.object.sockets.get("second")!.seenAt = Date.now()
-            this.dispatchEvent(new MessageEvent("message", { data: heartbeatResponse }))
+        },
+        onSend: (socket, data) => {
+          if (socket !== browser.sockets[0] && data === heartbeatRequest) {
+            const second = r.object.sockets.get("second")
+            if (second === undefined) throw new Error("No second socket")
+            second.seenAt = Date.now()
+            socket.receive(heartbeatResponse)
           }
         }
-        close() {
-          this.readyState = 3
-          this.dispatchEvent(new Event("close"))
-        }
-        async accept(id: string) {
-          const welcome = await r.join(id, parseResumeProtocol(this.protocols.join(",")))
-          this.readyState = 1
-          this.dispatchEvent(new Event("open"))
-          this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(welcome) }))
-          return welcome
-        }
-      }
-      vi.stubGlobal("WebSocket", Socket)
-      vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { href: "https://example.org/" } }))
+      })
       const fiber = Effect.runFork(
         Effect.gen(function* () {
           const connection = yield* RoomConnection
           yield* Stream.runDrain(connection.connect("room-1", "Alice"))
-        }).pipe(Effect.provide(RoomConnection.layer))
+        }).pipe(Effect.provide(RoomConnection.layer.pipe(Layer.provide(browser.layer))))
       )
       try {
         await vi.advanceTimersByTimeAsync(0)
-        const first = await attempts[0]!.accept("first")
+        const first = await accept(browser.socket(0), "first")
         if (!silent) {
           await r.drop("first")()
-          attempts[0]!.close()
+          browser.socket(0).drop(closeCodes.abnormal)
           await vi.advanceTimersByTimeAsync(0)
-          expect(attempts).toHaveLength(2)
+          expect(browser.sockets).toHaveLength(2)
         }
         await vi.advanceTimersByTimeAsync(checkAt)
         r.bob.seenAt = Date.now()
@@ -278,7 +266,6 @@ async function browserDrop(silent: boolean, checkAt: number, latency: number) {
       }
     })
   } finally {
-    vi.unstubAllGlobals()
     vi.useRealTimers()
   }
 }

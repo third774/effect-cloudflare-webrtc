@@ -586,7 +586,7 @@ layer to export them.
 | ------------------- | ------------------------------------- | ---------------------------------------------------------------------------------- |
 | `RealtimeApi`       | `RealtimeApi.layer(config)`           | A fake that answers like the SFU, or `RealtimeApi.layer` with a fake `HttpClient`. |
 | `PeerConnections`   | `PeerConnections.layerBrowser`        | A fake that makes fake peer connections.                                           |
-| `MediaDevices`      | `MediaDevices.layerBrowser`           | `MediaDevices.layerBackend(backend)` with fake devices and tracks.                 |
+| `MediaDevices`      | `MediaDevices.layerBrowser`           | `MediaDevices.layerBackend(backend)` with fake devices, tracks and streams.        |
 | `DevicePreferences` | `DevicePreferences.layerLocalStorage` | `DevicePreferences.layerMemory`, or `DevicePreferences.layerStorage(storage)`.     |
 
 `RealtimeClient.layer(config)` needs only `RealtimeApi` and `PeerConnections`:

@@ -59,7 +59,7 @@ const make = (
   Effect.gen(function* () {
     const media = yield* MediaDevices;
     const element = options.audioElement;
-    const mediaStream = new MediaStream();
+    const mediaStream = yield* media.createMediaStream([]);
     let released = false;
     const isPlaying = yield* SubscriptionRef.make(false);
     const devices = yield* SubscriptionRef.make<ReadonlyArray<MediaDeviceInfo>>(

@@ -233,15 +233,15 @@ const makeDevice =
               if (!first) return media.getUserMedia(constraints);
               return Effect.flatMap(first, (stream) => {
                 return Effect.acquireRelease(
-                  Effect.sync(() => {
+                  Effect.gen(function* () {
                     const track = (
                       kind === "audioinput"
                         ? stream.getAudioTracks()
                         : stream.getVideoTracks()
                     )[0];
-                    if (!track) return new MediaStream();
+                    if (!track) return yield* media.createMediaStream([]);
                     // Transfer ownership from the joint scope to this device scope.
-                    const single = new MediaStream([track]);
+                    const single = yield* media.createMediaStream([track]);
                     stream.removeTrack(track);
                     return single;
                   }),

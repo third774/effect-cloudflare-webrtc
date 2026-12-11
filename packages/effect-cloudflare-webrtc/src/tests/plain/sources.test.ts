@@ -8,8 +8,6 @@ import { makePlainSources, sleep, until } from "./helpers";
 import type { AudioSinkElement } from "../../effect/client/AudioSink";
 import type { SourceError } from "../../client/types";
 
-globalThis.MediaStream = FakeMediaStream;
-
 const runtimes: Array<{ dispose: () => Promise<void> }> = [];
 function setup() {
   const sources = makePlainSources();

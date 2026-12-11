@@ -24,6 +24,7 @@ import {
   ShowRemoteVoiceLevel
 } from "../../media/mounts.ts"
 import { noSize, type Placement, placeTiles, Size } from "../layout.ts"
+import { RoomBrowser } from "../RoomBrowser.ts"
 import { type ConnectionEvent, RoomConnection } from "../RoomConnection.ts"
 import { commandShortcut, isApplePlatform, type Shortcut, shortcutOf, type ShortcutKeys } from "../shortcuts.ts"
 import { noticeTimers, pendingNotices, retainNotices } from "../reconnect.ts"
@@ -937,5 +938,7 @@ export const CallNoDeps = CallDef.make({
 })
 
 export const Call = CallNoDeps.pipe(
-  Component.provide(PostChat.layer.pipe(Layer.provideMerge(RoomConnection.layer)))
+  Component.provide(
+    PostChat.layer.pipe(Layer.provideMerge(RoomConnection.layer.pipe(Layer.provide(RoomBrowser.layer))))
+  )
 )

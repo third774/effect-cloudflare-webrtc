@@ -1,4 +1,6 @@
-import { Effect, Fiber, Stream } from "effect"
+import { closeCodes } from "#domain/Protocol"
+import { Effect, Fiber, Layer, Random, Stream } from "effect"
+import { type FakeRoomSocket, makeRoomBrowser } from "./RoomBrowserFixture.ts"
 import { RoomConnection, retryDelay } from "./RoomConnection.ts"
 import fc from "fast-check"
 import { expect, it, vi } from "vitest"
@@ -48,67 +50,50 @@ it("delays notices independently and drops the recovered participant's timer", a
 
 it("backs off across short welcomes and retries immediately after a stable welcome", async () => {
   vi.useFakeTimers()
-  const random = vi.spyOn(Math, "random").mockReturnValue(0.5)
-  const sockets: Socket[] = []
-  class Socket extends EventTarget {
-    static OPEN = 1
-    readyState = 0
-    constructor() {
-      super()
-      sockets.push(this)
-    }
-    send() {}
-    welcome() {
-      this.readyState = 1
-      this.dispatchEvent(new Event("open"))
-      this.dispatchEvent(
-        new MessageEvent("message", {
-          data: JSON.stringify({
-            _tag: "Welcomed",
-            selfId: "alice",
-            resumeToken: "token",
-            participants: [],
-            chat: []
-          })
-        })
-      )
-    }
-    close() {
-      this.readyState = 3
-      this.dispatchEvent(new Event("close"))
-    }
+  const browser = makeRoomBrowser()
+  const { sockets } = browser
+  const welcome = (socket: FakeRoomSocket) => {
+    socket.open()
+    socket.receive(
+      JSON.stringify({
+        _tag: "Welcomed",
+        selfId: "alice",
+        resumeToken: "token",
+        participants: [],
+        chat: []
+      })
+    )
   }
-  vi.stubGlobal("WebSocket", Socket)
-  vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { href: "https://example.org/" } }))
   const fiber = Effect.runFork(
     Effect.gen(function* () {
       const room = yield* RoomConnection
       yield* Stream.runDrain(room.connect("room-1", "Alice"))
-    }).pipe(Effect.provide(RoomConnection.layer))
+    }).pipe(
+      Effect.provide(RoomConnection.layer.pipe(Layer.provide(browser.layer))),
+      Effect.provideService(Random.Random, { nextDoubleUnsafe: () => 0.5, nextIntUnsafe: () => 0 })
+    )
   )
   try {
     await vi.advanceTimersByTimeAsync(0)
-    sockets[0]!.close()
+    browser.socket(0).drop(closeCodes.abnormal)
     await vi.advanceTimersByTimeAsync(0)
     expect(sockets).toHaveLength(2)
     for (const [i, delay] of [750, 1500].entries()) {
-      sockets[i + 1]!.welcome()
+      welcome(browser.socket(i + 1))
       await vi.advanceTimersByTimeAsync(100)
-      sockets[i + 1]!.close()
+      browser.socket(i + 1).drop(closeCodes.abnormal)
       await vi.advanceTimersByTimeAsync(delay - 1)
       expect(sockets).toHaveLength(i + 2)
       await vi.advanceTimersByTimeAsync(1)
       expect(sockets).toHaveLength(i + 3)
     }
-    sockets[3]!.welcome()
+    welcome(browser.socket(3))
     await vi.advanceTimersByTimeAsync(5000)
-    sockets[3]!.close()
+    browser.socket(3).drop(closeCodes.abnormal)
     await vi.advanceTimersByTimeAsync(0)
     expect(sockets).toHaveLength(5)
   } finally {
     await Effect.runPromise(Fiber.interrupt(fiber))
-    random.mockRestore()
-    vi.unstubAllGlobals()
     vi.useRealTimers()
   }
 })

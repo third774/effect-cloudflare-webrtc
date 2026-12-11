@@ -320,7 +320,8 @@ export class FakeMediaBackend {
         : Effect.fail(new TypeError("The Permissions API is not available")),
     getUserMedia: (constraints) => this.getUserMedia(constraints),
     getDisplayMedia: (options) => this.getDisplayMedia(options),
-    pageVisible: Stream.fromEventListener(this.events, "visible")
+    pageVisible: Stream.fromEventListener(this.events, "visible"),
+    createMediaStream: (tracks) => new FakeMediaStream([...tracks])
   };
 
   readonly layer: Layer.Layer<MediaDevices> = MediaDevices.layerBackend(

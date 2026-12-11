@@ -59,7 +59,9 @@ Browser (Effect UI)                     Worker (Effect HttpRouter)
 - `src/client/room/RoomConnection.ts` – the room WebSocket as an Effect
   `Stream`. It reconnects after a drop with its resume token, sends a
   heartbeat that the room answers without waking up, and opens a new socket
-  when the room stops answering.
+  when the room stops answering. It gets the WebSocket, the page URL and the
+  `pagehide` event from the `RoomBrowser` service (`RoomBrowser.ts`). The
+  tests use the fake in `RoomBrowserFixture.ts`.
 - `src/client/room/layout.ts` – places the video tiles with
   [good-grid](https://github.com/vaibhavshn/good-grid): 16:9 tiles, as large
   as the measured area permits. The call measures its camera area and its
