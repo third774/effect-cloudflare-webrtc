@@ -1,0 +1,121 @@
+1
+00:00:01,333 --> 00:00:03,208
+Alice shares her camera with Bob.
+
+2
+00:00:03,208 --> 00:00:05,250
+Now four more friends want to watch.
+
+3
+00:00:05,250 --> 00:00:08,833
+Does her laptop have to upload
+the same video five times?
+
+4
+00:00:08,833 --> 00:00:10,667
+Watch the cable on the left.
+
+5
+00:00:10,667 --> 00:00:15,375
+Alice sends her camera track once
+to a selective forwarding unit, or SFU.
+
+6
+00:00:15,375 --> 00:00:17,917
+It forwards the video
+to each subscriber.
+
+7
+00:00:17,917 --> 00:00:20,667
+Cloudflare gives us one logical SFU.
+
+8
+00:00:20,667 --> 00:00:22,250
+Let's peek inside.
+
+9
+00:00:22,250 --> 00:00:25,167
+Alice is in Chicago,
+and Bob's in London.
+
+10
+00:00:25,167 --> 00:00:29,167
+These faint lines show possible routes
+through Cloudflare's network.
+
+11
+00:00:29,167 --> 00:00:30,583
+Bob subscribes.
+
+12
+00:00:30,583 --> 00:00:34,500
+Follow the blue thread from Chicago
+to London, and out to Bob.
+
+13
+00:00:34,500 --> 00:00:36,625
+Two more friends in London tune in.
+
+14
+00:00:36,625 --> 00:00:38,333
+Watch where the thread splits.
+
+15
+00:00:38,333 --> 00:00:41,583
+One copy crosses the Atlantic
+for all three viewers.
+
+16
+00:00:41,583 --> 00:00:45,042
+When two friends in Tokyo join,
+another branch grows.
+
+17
+00:00:45,042 --> 00:00:47,583
+Alice still sends
+just one camera track.
+
+18
+00:00:47,583 --> 00:00:50,292
+That branching shape
+is a distribution tree.
+
+19
+00:00:50,292 --> 00:00:52,125
+Each track gets its own.
+
+20
+00:00:52,125 --> 00:00:54,333
+Now Bob turns on his microphone.
+
+21
+00:00:54,333 --> 00:00:58,875
+Follow the gold thread back to Alice,
+and to just one friend in Tokyo.
+
+22
+00:00:58,875 --> 00:01:02,500
+That friend stops listening to Bob,
+but keeps watching Alice.
+
+23
+00:01:02,500 --> 00:01:04,333
+The gold branch disappears.
+
+24
+00:01:04,333 --> 00:01:05,750
+The blue one stays.
+
+25
+00:01:05,750 --> 00:01:08,625
+Five viewers.
+Just one upload from Alice.
+
+26
+00:01:08,625 --> 00:01:11,250
+Each new viewer uses
+Cloudflare's bandwidth.
+
+27
+00:01:11,250 --> 00:01:13,917
+Alice's laptop still sends one copy.

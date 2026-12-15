@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+takes/
+*.onnx
+voices.bin
+*-picture.mp4
+*-mix.wav
+*-music.wav
+*-checks.jpg
+workshop/Library-*.png
+workshop/SFU-*.png

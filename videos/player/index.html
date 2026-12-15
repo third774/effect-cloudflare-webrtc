@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>The Little Signal Workshop</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;background:#101d29;color:#fff3da;font:1rem/1.5 system-ui,sans-serif;max-width:1230px;padding:clamp(14px,3vw,48px)}
+header{display:flex;align-items:center;gap:13px;margin:0 0 1.6rem;font: bold clamp(1.25rem,3vw,1.85rem) Georgia}
+svg{color:#f5b855;width:39px;flex:none}main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:clamp(18px,3vw,40px)}
+#screen{position:relative;aspect-ratio:16/9;background:black;border-radius:15px;overflow:hidden;box-shadow:0 12px 35px #030e184d}
+video{width:100%;height:100%;display:block}video::cue{font-size:80%}
+button,select{color:inherit;font:inherit;cursor:pointer}button{background:none;border:0;padding:0;text-align:left}
+#play{position:absolute;inset:0;background:linear-gradient(transparent 55%,#10090030);display:flex;align-items:center;justify-content:center}
+#play span{width:clamp(48px,6vw,76px);aspect-ratio:1;background:#142938ed;display:grid;place-items:center;border:2px solid #ffedcf;border-radius:50%;box-shadow:0 4px 14px #38210650}
+#play span:after{content:'';border-left:1.15rem solid #fff6df;border-top:.72rem solid transparent;border-bottom:.72rem solid transparent;margin-left:5px}
+#play:hover span{background:#126460} [hidden]{display:none!important}
+h1{font: bold clamp(1.6rem,3.6vw,2.6rem) Georgia;margin:18px 0 6px}p{margin:0;color:#bdcdd4}
+.settings{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:18px 0}
+select{appearance:none;padding:9px 35px 9px 13px;background:#203547;border:1px solid #486070;border-radius:9px;font-size:.94rem}
+label{position:relative}label:after{position:absolute;content:'';width:7px;height:7px;right:15px;top:15px;border:solid #f6bd62;border-width:0 2px 2px 0;transform:rotate(45deg);pointer-events:none}
+h2{margin:0 0 10px;text-transform:uppercase;letter-spacing:.16em;font-size:.85rem;color:#fdc36f}
+.film{display:flex;align-items:center;gap:12px;width:100%;padding:10px;border-radius:10px;border:1px solid transparent;line-height:1.26;font-weight:600;margin-bottom:6px}
+.film[aria-current=true]{border-color:#5cc7b3;background:#1c3b42}.film img{width:40%;max-width:120px;border-radius:6px}.film small{display:block;margin-top:6px;font-size:.875rem;color:#c3d9da;font-weight:400}
+#list{max-height:42vh;overflow:auto;scrollbar-color:#486070 transparent}#list button{display:block;width:100%;padding:9px 4px;border-bottom:1px solid #2a3c49}
+#list span{display:inline-block;color:#97b1bf;font-variant-numeric:tabular-nums;margin-right:15px}
+#list button[aria-current=true],#list button[aria-current=true] span{color:#79e1cf}
+button:hover{color:#ffcf85}button:focus-visible,select:focus-visible{outline:3px solid #fdc36f;outline-offset:-3px}
+#msg{color:#ffcd7a;font-size:.95rem}#chap{margin-top:24px}
+@media(max-width:860px){main{display:block}header{margin-bottom:16px}#list{max-height:none}aside{margin-top:22px}.settings{margin:12px 0 6px}h1{margin-top:12px}.film{padding:7px}.film img{max-width:100px}svg{width:30px}}
+</style>
+<header><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="3"><circle cx="19" cy="19" r="16"/><circle cx="19" cy="11" r="3"/><circle cx="19" cy="27" r="3"/><circle cx="11" cy="19" r="3"/><circle cx="27" cy="19" r="3"/><path d="M19 35H39"/></svg>The Little Signal Workshop</header>
+<main><article>
+<div id="screen"><video id="v" playsinline preload="none" poster="Library/poster.jpg"></video><button id="play" aria-label="Play film"><span></span></button></div>
+<h1 id="name"></h1><p id="desc"></p>
+<div class="settings"><label><select aria-label="Streaming quality" id="quality"><option value="360">Data saver · 360p</option><option value="auto">Auto quality</option><option value="540">Standard · 540p</option><option value="900">HD · 900p</option></select></label><p id="size"></p></div>
+<p role="status" id="msg"></p>
+</article><aside><h2>Films</h2>
+<button class="film"><img src="Library/mini.jpg" alt=""><span>Push &amp; Pull<small>3:29 · Library</small></span></button>
+<button class="film"><img src="SFU/mini.jpg" alt=""><span>One upload, many viewers<small>1:15 · SFU</small></span></button>
+<h2 id="chap">Chapters</h2><div id="list"></div></aside></main>
+<script src="player.js"></script>
+</html>
