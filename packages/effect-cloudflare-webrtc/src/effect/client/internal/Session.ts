@@ -13,7 +13,7 @@ import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import { PeerConnectionFailed } from "../Errors";
+import { NegotiationOutcomeUnknown, PeerConnectionFailed } from "../Errors";
 import { PeerConnections } from "../PeerConnections";
 import { RealtimeApi } from "../RealtimeApi";
 import { errorAction } from "./errorAction";
@@ -71,6 +71,7 @@ export type InternalSessionState =
   | { readonly _tag: "Failed"; readonly error: SessionError };
 
 export interface SessionManager {
+  readonly messages: PubSub.PubSub<MessageEvent<unknown>>;
   readonly state: SubscriptionRef.SubscriptionRef<InternalSessionState>;
   /**
    * Keeps a session while the scope is open. The first use starts the
@@ -138,6 +139,7 @@ export const makeSessionManager = (
       _tag: "Idle"
     });
     const transceivers = yield* PubSub.unbounded<TransceiverEvent>();
+    const messages = yield* PubSub.sliding<MessageEvent<unknown>>(256);
     const failedAttempts = yield* Ref.make(0);
     // The session of the attempt that runs now, for the log of its end.
     let currentSessionId: string | undefined;
@@ -185,7 +187,32 @@ export const makeSessionManager = (
         scope,
         transceivers
       });
-      // Before the session is open, so that no push or pull comes first.
+      // Do not expose this session to media operations until its transport
+      // is ready. Repeat the same handshake for each replacement session.
+      const receive = (event: MessageEvent<unknown>) => {
+        PubSub.publishUnsafe(messages, event);
+      };
+      const channelFailure = new NegotiationOutcomeUnknown({
+        step: "server-events",
+        cause: "The server-events channel closed"
+      });
+      const channelClosed = () => {
+        Deferred.doneUnsafe(failed, Effect.fail(channelFailure));
+      };
+      const eventsChannel = yield* negotiator
+        .establishServerEvents((channel) => {
+          channel.addEventListener("message", receive);
+          channel.addEventListener("close", channelClosed);
+          return () => {
+            channel.removeEventListener("message", receive);
+            channel.removeEventListener("close", channelClosed);
+          };
+        })
+        .pipe(
+          Effect.catchTag("NegotiationOutcomeUnknown", (error) =>
+            Effect.fail(new UnstableEnd({ error }))
+          )
+        );
       if (config.reserveVideoSection) {
         yield* negotiator.reserveVideoSection.pipe(
           Effect.catchTag("NegotiationOutcomeUnknown", (error) =>
@@ -318,6 +345,17 @@ export const makeSessionManager = (
         }
       });
 
+      // The connection can change while Firefox reserves its video section.
+      if (eventsChannel.readyState !== "open") {
+        return yield* Effect.fail(new UnstableEnd({ error: channelFailure }));
+      }
+      if (peerConnection.connectionState !== "connected") {
+        return yield* Effect.fail(
+          new UnstableEnd({
+            error: new PeerConnectionFailed({ reason: "connection-failed" })
+          })
+        );
+      }
       yield* Queue.take(events).pipe(
         Effect.flatMap((event) =>
           event === "connection" ? onConnectionState : onIceConnectionState
@@ -326,11 +364,8 @@ export const makeSessionManager = (
         Effect.forkScoped
       );
 
-      yield* setState({
-        _tag: "Open",
-        session,
-        connectionState: peerConnection.connectionState
-      });
+      yield* onConnectionState;
+      yield* onIceConnectionState;
       yield* Effect.logInfo("The session is open");
 
       return yield* Deferred.await(failed).pipe(
@@ -424,5 +459,5 @@ export const makeSessionManager = (
       idleTimeToLive: config.sessionIdleTimeout
     });
 
-    return { state, transceivers, use: RcRef.get(running) };
+    return { state, transceivers, messages, use: RcRef.get(running) };
   });

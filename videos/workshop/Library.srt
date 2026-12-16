@@ -1,0 +1,427 @@
+1
+00:00:01,333 --> 00:00:03,458
+Imagine you're building
+a video calling app.
+
+2
+00:00:03,458 --> 00:00:05,833
+Alice wants to share
+her camera with Bob.
+
+3
+00:00:05,833 --> 00:00:07,208
+Sounds simple enough.
+
+4
+00:00:07,208 --> 00:00:09,833
+But what happens when
+Alice changes cameras?
+
+5
+00:00:09,833 --> 00:00:11,500
+Or loses her connection?
+
+6
+00:00:11,500 --> 00:00:13,625
+How do you keep Bob's video playing?
+
+7
+00:00:13,625 --> 00:00:17,167
+That's where Effect
+Cloudflare WebRTC comes in.
+
+8
+00:00:17,167 --> 00:00:21,333
+It's a library that helps you build
+video calls on Cloudflare Realtime.
+
+9
+00:00:21,333 --> 00:00:24,708
+Let's start with two
+operations: push and pull.
+
+10
+00:00:24,708 --> 00:00:27,958
+Alice's app pushes her
+camera track to Cloudflare.
+
+11
+00:00:27,958 --> 00:00:31,583
+The library gives
+her app the metadata that identifies it.
+
+12
+00:00:31,583 --> 00:00:34,542
+Her app decides
+who gets that metadata.
+
+13
+00:00:34,542 --> 00:00:37,083
+Watch the yellow ticket head to Bob.
+
+14
+00:00:37,083 --> 00:00:39,292
+Subscribe to the metadata once.
+
+15
+00:00:39,292 --> 00:00:41,000
+Each time the track is published,
+
+16
+00:00:41,000 --> 00:00:45,000
+this callback sends its details
+over the app's open WebSocket.
+
+17
+00:00:45,000 --> 00:00:47,875
+The ticket tells Bob
+which track to pull.
+
+18
+00:00:47,875 --> 00:00:50,667
+The video itself
+comes through Cloudflare.
+
+19
+00:00:50,667 --> 00:00:54,292
+Bob calls pull once,
+with a value that can change.
+
+20
+00:00:54,292 --> 00:00:58,167
+When a message arrives,
+his app updates that same value.
+
+21
+00:00:58,167 --> 00:01:01,708
+The subscription puts
+each new track on screen.
+
+22
+00:01:01,708 --> 00:01:03,750
+Before Alice can share her camera,
+
+23
+00:01:03,750 --> 00:01:06,375
+she needs to give the browser
+permission to use it.
+
+24
+00:01:06,375 --> 00:01:09,292
+Your app decides
+when to ask for access.
+
+25
+00:01:09,292 --> 00:01:11,500
+You can request both
+devices together,
+
+26
+00:01:11,500 --> 00:01:12,833
+or ask separately.
+
+27
+00:01:12,833 --> 00:01:16,292
+But acquiring a camera does
+more than open a device.
+
+28
+00:01:16,292 --> 00:01:19,375
+The library keeps track of
+which cameras are available
+
+29
+00:01:19,375 --> 00:01:22,542
+and tries to keep a working
+video track ready for Alice.
+
+30
+00:01:22,542 --> 00:01:25,750
+Alice can check her camera
+before anyone else sees her.
+
+31
+00:01:25,750 --> 00:01:28,458
+The library gives
+her app two separate outputs:
+
+32
+00:01:28,458 --> 00:01:31,917
+a local preview and
+a broadcast track.
+
+33
+00:01:31,917 --> 00:01:34,667
+Only the broadcast
+track can be pushed.
+
+34
+00:01:34,667 --> 00:01:39,292
+By default, it sends black frames
+until Alice starts broadcasting.
+
+35
+00:01:39,292 --> 00:01:41,958
+Alice prefers her USB webcam.
+
+36
+00:01:41,958 --> 00:01:43,917
+Watch what happens
+when she unplugs it.
+
+37
+00:01:43,917 --> 00:01:46,917
+The library switches
+to her laptop camera.
+
+38
+00:01:46,917 --> 00:01:49,208
+And when she plugs
+her webcam back in,
+
+39
+00:01:49,208 --> 00:01:50,917
+the library switches back.
+
+40
+00:01:50,917 --> 00:01:54,250
+All of this happens without
+another call to push.
+
+41
+00:01:54,250 --> 00:01:57,583
+The broadcast track is a value
+that changes over time.
+
+42
+00:01:57,583 --> 00:01:59,167
+When the camera changes,
+
+43
+00:01:59,167 --> 00:02:02,458
+the library replaces the track
+on the existing sender.
+
+44
+00:02:02,458 --> 00:02:05,625
+Bob keeps watching without
+another call to pull.
+
+45
+00:02:05,625 --> 00:02:08,167
+Watch both sides when Alice mutes.
+
+46
+00:02:08,167 --> 00:02:10,667
+The library swaps in a silent track.
+
+47
+00:02:10,667 --> 00:02:13,667
+Bob stays subscribed,
+but hears silence.
+
+48
+00:02:13,667 --> 00:02:16,167
+Alice's microphone
+is still live locally,
+
+49
+00:02:16,167 --> 00:02:19,125
+so her app can warn her
+when she's speaking while muted.
+
+50
+00:02:19,125 --> 00:02:22,375
+And there's no wait to reopen the mic
+when she unmutes.
+
+51
+00:02:22,375 --> 00:02:24,917
+That helps Bob catch her first word.
+
+52
+00:02:24,917 --> 00:02:27,625
+Turning off the camera
+works a little differently.
+
+53
+00:02:27,625 --> 00:02:29,875
+When Alice stops broadcasting video,
+
+54
+00:02:29,875 --> 00:02:32,000
+the library releases her camera.
+
+55
+00:02:32,000 --> 00:02:34,833
+If nothing else is using it,
+the light goes out.
+
+56
+00:02:34,833 --> 00:02:37,000
+Her browser keeps
+sending black frames,
+
+57
+00:02:37,000 --> 00:02:38,750
+so the push stays open.
+
+58
+00:02:38,750 --> 00:02:40,875
+When Alice turns video back on,
+
+59
+00:02:40,875 --> 00:02:43,333
+the library reacquires the camera.
+
+60
+00:02:43,333 --> 00:02:45,792
+What does push handle
+behind the scenes?
+
+61
+00:02:45,792 --> 00:02:50,792
+The library creates a WebRTC offer
+describing what Alice wants to send.
+
+62
+00:02:50,792 --> 00:02:53,083
+Your server checks her permissions.
+
+63
+00:02:53,083 --> 00:02:57,500
+The library's server helper adds
+the secret and forwards the request.
+
+64
+00:02:57,500 --> 00:03:01,583
+The library applies
+Cloudflare's answer in Alice's browser.
+
+65
+00:03:01,583 --> 00:03:04,625
+Now Bob opens
+six camera tiles at once.
+
+66
+00:03:04,625 --> 00:03:07,750
+Does his browser
+have to negotiate six times?
+
+67
+00:03:07,750 --> 00:03:10,958
+The library batches
+simultaneous pulls.
+
+68
+00:03:10,958 --> 00:03:13,833
+Here, all six fit in one request.
+
+69
+00:03:13,833 --> 00:03:17,417
+The default limit is
+32 tracks per request.
+
+70
+00:03:17,417 --> 00:03:20,958
+Negotiations on the same connection
+take turns.
+
+71
+00:03:20,958 --> 00:03:24,125
+If Bob starts sharing his screen
+during that batch,
+
+72
+00:03:24,125 --> 00:03:26,292
+the next negotiation waits.
+
+73
+00:03:26,292 --> 00:03:28,958
+But each pull
+still has its own state.
+
+74
+00:03:28,958 --> 00:03:32,958
+One unavailable camera can retry
+while the other five play.
+
+75
+00:03:32,958 --> 00:03:35,000
+Now Alice loses her connection.
+
+76
+00:03:35,000 --> 00:03:38,125
+The library gives
+a brief interruption time to clear.
+
+77
+00:03:38,125 --> 00:03:41,917
+If the session fails,
+it retries with increasing delays.
+
+78
+00:03:41,917 --> 00:03:44,458
+A webcam swap changed the input.
+
+79
+00:03:44,458 --> 00:03:47,042
+A lost session changes the address.
+
+80
+00:03:47,042 --> 00:03:49,833
+The library publishes
+again automatically.
+
+81
+00:03:49,833 --> 00:03:52,833
+Same track name, new session ID.
+
+82
+00:03:52,833 --> 00:03:54,542
+Remember that callback?
+
+83
+00:03:54,542 --> 00:03:58,125
+It sends the new metadata
+without another call to push.
+
+84
+00:03:58,125 --> 00:04:01,667
+Bob's app updates the same value
+it used the first time.
+
+85
+00:04:01,667 --> 00:04:05,833
+His existing call to pull delivers
+a fresh track to the video element.
+
+86
+00:04:05,833 --> 00:04:08,833
+When Alice leaves,
+her app closes the push,
+
+87
+00:04:08,833 --> 00:04:10,208
+releases the devices,
+
+88
+00:04:10,208 --> 00:04:12,208
+and disposes of the client.
+
+89
+00:04:12,208 --> 00:04:14,167
+One push, one pull.
+
+90
+00:04:14,167 --> 00:04:16,583
+Your app chooses who subscribes.
+
+91
+00:04:16,583 --> 00:04:18,458
+Cloudflare forwards the media.
+
+92
+00:04:18,458 --> 00:04:23,417
+The library handles negotiation,
+device changes and retries.

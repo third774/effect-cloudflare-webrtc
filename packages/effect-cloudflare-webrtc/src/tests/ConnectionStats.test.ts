@@ -1,3 +1,4 @@
+import { fakeStream } from "./fakes/broadcast";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -82,7 +83,7 @@ describe("Connection statistics", () => {
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
         const pushed = yield* realtime.push(
-          Stream.make(new FakeMediaStreamTrack("audio")),
+          fakeStream(Stream.make(new FakeMediaStreamTrack("audio"))),
           { trackName: "mic" }
         );
         const pulled = yield* realtime.pull(camera);
@@ -159,7 +160,7 @@ describe("Connection statistics", () => {
     return Effect.gen(function* () {
       const realtime = yield* RealtimeClient;
       const pushed = yield* realtime.push(
-        Stream.make(new FakeMediaStreamTrack("audio")),
+        fakeStream(Stream.make(new FakeMediaStreamTrack("audio"))),
         { trackName: "mic" }
       );
       yield* waitForTag(pushed.state.get, "Published");

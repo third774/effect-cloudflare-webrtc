@@ -1,0 +1,50 @@
+[
+  [
+    224,
+    "Alice shares her camera with Bob.|Now four more friends want to watch.|Does her laptop have to upload the same video five times?"
+  ],
+  [
+    250,
+    "Watch the cable on the left.|Alice sends her camera track once to a selective forwarding unit, or SFU.|It forwards the video to each subscriber."
+  ],
+  [
+    115,
+    "Cloudflare gives us one logical SFU.|Let's peek inside."
+  ],
+  [
+    174,
+    "Alice is in Chicago, and Bob's in London.|These faint lines show possible routes through Cloudflare's network."
+  ],
+  [
+    147,
+    "Bob subscribes.|Follow the blue thread from Chicago to London, and out to Bob."
+  ],
+  [
+    205,
+    "Two more friends in London tune in.|Watch where the thread splits.|One copy crosses the Atlantic for all three viewers."
+  ],
+  [
+    151,
+    "When two friends in Tokyo join, another branch grows.|Alice still sends just one camera track."
+  ],
+  [
+    106,
+    "That branching shape is a distribution tree.|Each track gets its own."
+  ],
+  [
+    270,
+    "But who decides which tracks go where?|That's up to your app.|Your app decides who pushes tracks to the SFU and who pulls them.|The SFU takes care of delivering them."
+  ],
+  [
+    149,
+    "Now Bob turns on his microphone.|Follow the gold thread back to Alice, and to just one friend in Tokyo."
+  ],
+  [
+    182,
+    "That friend stops listening to Bob, but keeps watching Alice.|The gold branch disappears.|The blue one stays."
+  ],
+  [
+    294,
+    "Five viewers. Just one upload from Alice.|Cloudflare handles the fan-out, sending each copy the shortest way.|Alice's laptop still sends one copy."
+  ]
+]

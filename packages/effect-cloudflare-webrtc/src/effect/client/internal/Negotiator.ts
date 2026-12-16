@@ -63,6 +63,13 @@ type NegotiationPushError = PushError;
  * at a time. Requests that arrive together go into one exchange.
  */
 export interface Negotiator {
+  readonly establishServerEvents: (
+    listen: (channel: RTCDataChannel) => () => void
+  ) => Effect.Effect<
+    RTCDataChannel,
+    ApiError | NegotiationOutcomeUnknown,
+    Scope.Scope
+  >;
   readonly push: (
     input: PushInput
   ) => Effect.Effect<PushResult, NegotiationPushError, Scope.Scope>;
@@ -80,7 +87,7 @@ export interface Negotiator {
   ) => Effect.Effect<void, ApiError | TrackError>;
   /**
    * Pushes a video media section that has no track (BUG-60). It must be the
-   * first exchange of the session. The section is never closed.
+   * first media exchange after server-events. The section is never closed.
    */
   readonly reserveVideoSection: Effect.Effect<
     void,
@@ -220,25 +227,37 @@ export const makeNegotiator = (options: {
             : error
         );
 
-    const waitForStableSignalingState = Effect.callback<void>((resume) => {
-      const check = () => {
-        if (peerConnection.signalingState === "stable") resume(Effect.void);
-      };
-      peerConnection.addEventListener("signalingstatechange", check);
-      check();
-      return Effect.sync(() =>
-        peerConnection.removeEventListener("signalingstatechange", check)
-      );
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: config.negotiationTimeout,
-        orElse: () =>
-          Effect.fail(
-            unknown("signalingState")(
-              "The signaling state did not become stable"
+    const waitForBrowser = (
+      event:
+        | "icegatheringstatechange"
+        | "connectionstatechange"
+        | "signalingstatechange",
+      ready: () => boolean,
+      channel?: RTCDataChannel
+    ) =>
+      Effect.callback<void>((resume) => {
+        const check = () => {
+          if (ready()) resume(Effect.void);
+        };
+        peerConnection.addEventListener(event, check);
+        channel?.addEventListener("open", check);
+        check();
+        return Effect.sync(() => {
+          peerConnection.removeEventListener(event, check);
+          channel?.removeEventListener("open", check);
+        });
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: config.negotiationTimeout,
+          orElse: () =>
+            Effect.fail(
+              unknown(event)("Timed out waiting for the peer connection")
             )
-          )
-      })
+        })
+      );
+    const waitForStableSignalingState = waitForBrowser(
+      "signalingstatechange",
+      () => peerConnection.signalingState === "stable"
     );
 
     /**
@@ -788,6 +807,67 @@ export const makeNegotiator = (options: {
       );
 
     return {
+      establishServerEvents: (listen) =>
+        queue.withPermit(
+          Effect.gen(function* () {
+            const { sessionDescription, dataChannel } = yield* api
+              .establishServerEvents(auth)
+              .pipe(exchangeRequest("datachannels/establish"));
+            yield* sdp("setRemoteDescription", () =>
+              peerConnection.setRemoteDescription(sessionDescription)
+            );
+            const channel = yield* Effect.try({
+              try: () =>
+                peerConnection.createDataChannel(dataChannel.dataChannelName, {
+                  negotiated: true,
+                  id: dataChannel.id
+                }),
+              catch: unknown("createDataChannel")
+            });
+            const unsubscribe = listen(channel);
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                unsubscribe();
+                channel.close();
+              })
+            );
+            const answer = yield* sdp("createAnswer", () =>
+              peerConnection.createAnswer()
+            );
+            yield* sdp("setLocalDescription", () =>
+              peerConnection.setLocalDescription(answer)
+            );
+            // An unreachable ICE server can keep gathering active after the
+            // browser already has candidates. Send those on timeout.
+            yield* waitForBrowser(
+              "icegatheringstatechange",
+              () => peerConnection.iceGatheringState === "complete"
+            ).pipe(
+              Effect.catch((error) =>
+                /^a=candidate:/m.test(
+                  peerConnection.localDescription?.sdp ?? ""
+                )
+                  ? Effect.void
+                  : Effect.fail(error)
+              )
+            );
+            yield* api
+              .renegotiate(
+                auth,
+                peerConnection.localDescription?.sdp ?? answer.sdp ?? ""
+              )
+              .pipe(Effect.mapError(unknown("renegotiate")));
+            yield* waitForStableSignalingState;
+            yield* waitForBrowser(
+              "connectionstatechange",
+              () =>
+                peerConnection.connectionState === "connected" &&
+                channel.readyState === "open",
+              channel
+            );
+            return channel;
+          })
+        ),
       reserveVideoSection,
       push: (input) =>
         acquireRequest(

@@ -55,7 +55,7 @@ export interface DeviceSource extends Omit<
     void,
     SourceError | TransformFailed
   >;
-  /** Turning on acquires if needed. Muting keeps the device acquired. */
+  /** Turning off keeps the microphone and any active camera previews live. */
   readonly toggleBroadcasting: Effect.Effect<
     void,
     SourceError | TransformFailed
@@ -258,9 +258,39 @@ const makeDevice =
       let pending:
         | Deferred.Deferred<void, SourceError | TransformFailed>
         | undefined;
-      yield* Effect.addFinalizer(() =>
-        pending ? Deferred.interrupt(pending) : Effect.void
-      );
+      let previewAuthorized = false;
+      const prepareCapture = Effect.suspend(() => {
+        if (pending) return Effect.succeed(pending);
+        const waiter = (pending = Deferred.makeUnsafe<
+          void,
+          SourceError | TransformFailed
+        >());
+        return Effect.flatMap(Clock.currentTimeMillis, (acquiredAt) =>
+          SubscriptionRef.update(state, (current) =>
+            Option.isSome(current.activeDeviceId)
+              ? current
+              : { ...current, acquiredAt }
+          )
+        ).pipe(Effect.as(waiter));
+      });
+      // The monitor subscription must not wait for capture. Its finalizer
+      // can then cancel a pending request when the preview closes.
+      const resumePreview = Effect.gen(function* () {
+        if (
+          !previewAuthorized ||
+          (yield* SubscriptionRef.get(state)).permission !== "granted"
+        ) {
+          return false;
+        }
+        yield* prepareCapture;
+        return true;
+      });
+      const clearAcquisition = Effect.suspend(() => {
+        const waiter = pending;
+        pending = undefined;
+        return waiter ? Effect.asVoid(Deferred.interrupt(waiter)) : Effect.void;
+      });
+      yield* Effect.addFinalizer(() => clearAcquisition);
       const model = yield* SubscriptionRef.make<SourceModel>({
         enabled: false,
         tracks: [initialTrackModel(options)]
@@ -271,13 +301,17 @@ const makeDevice =
           fallbackTrack: options.fallbackTrack ?? defaults.fallbackTrack,
 
           explicit: {
-            ready: Effect.suspend(() =>
-              pending
-                ? Deferred.succeed(pending, undefined).pipe(Effect.asVoid)
-                : Effect.void
-            ),
+            ...(kind === "videoinput"
+              ? { onIdle: clearAcquisition, resumePreview }
+              : {}),
+            ready: Effect.suspend(() => {
+              if (!pending) return Effect.void;
+              previewAuthorized = true;
+              return Deferred.succeed(pending, undefined).pipe(Effect.asVoid);
+            }),
             failed: (error) =>
               Effect.suspend(() => {
+                previewAuthorized = false;
                 const waiter = pending;
                 pending = undefined;
                 return waiter
@@ -304,32 +338,29 @@ const makeDevice =
       };
       const acquire = Effect.suspend(() => {
         if (pending) return Deferred.await(pending);
-        const waiter = (pending = Deferred.makeUnsafe<
-          void,
-          SourceError | TransformFailed
-        >());
-        return Effect.flatMap(Clock.currentTimeMillis, (acquiredAt) =>
-          SubscriptionRef.update(state, (current) =>
-            Option.isSome(current.activeDeviceId)
-              ? current
-              : { ...current, acquiredAt }
-          )
-        ).pipe(
-          Effect.andThen(broadcast.enable),
-          Effect.andThen(Deferred.await(waiter))
+        return Effect.flatMap(prepareCapture, (waiter) =>
+          Effect.andThen(broadcast.enable, Deferred.await(waiter))
         );
       });
       const startBroadcasting = Effect.andThen(
         broadcast.startBroadcasting,
         acquire
       );
+      const release = Effect.uninterruptible(
+        Effect.gen(function* () {
+          previewAuthorized = false;
+          yield* broadcast.disable;
+          yield* clearAcquisition;
+        })
+      );
+      const stopBroadcasting = broadcast.stopBroadcasting;
       // A stopped source may retain its broadcast preference. A running
       // source can be unmuted even when nobody subscribes to its output.
       const toggleBroadcasting = Effect.flatMap(
         SubscriptionRef.get(model),
         (current) =>
           current.enabled && current.tracks[0]?.shouldBroadcast
-            ? broadcast.stopBroadcasting
+            ? stopBroadcasting
             : startBroadcasting
       );
       return {
@@ -337,21 +368,14 @@ const makeDevice =
         localMonitorTrack: broadcast.localMonitorTrack,
         isBroadcasting: broadcast.isBroadcasting,
         startBroadcasting,
-        stopBroadcasting: broadcast.stopBroadcasting,
+        stopBroadcasting,
         toggleBroadcasting,
         errors: broadcast.errors,
         addTransform: broadcast.addTransform,
         isAcquired: captureState(true),
         isAcquiring: captureState(false),
         acquire,
-        release: Effect.suspend(() => {
-          const waiter = pending;
-          pending = undefined;
-          return broadcast.disable.pipe(
-            Effect.andThen(waiter ? Deferred.interrupt(waiter) : Effect.void),
-            Effect.asVoid
-          );
-        }),
+        release,
         permissionState: derived((current) => current.permission),
         availableDevices: {
           get: Effect.map(SubscriptionRef.get(state), (current) =>

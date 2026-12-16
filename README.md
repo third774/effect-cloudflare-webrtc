@@ -14,6 +14,23 @@ You can also skip rooms entirely. In a game with proximity voice chat,
 each player hears only nearby players. As players move, your app changes
 which microphone tracks each browser pulls.
 
+<table>
+  <tr>
+    <td width="50%">
+      <video controls preload="none" width="100%" poster="videos/workshop/SFU-preview.jpg" src="videos/workshop/Workshop-4-SFU.mp4">
+        <a href="videos/workshop/Workshop-4-SFU.mp4"><img src="videos/workshop/SFU-preview.jpg" alt="Watch how Alice sends one video stream to five viewers through the SFU"></a>
+      </video>
+      <a href="videos/workshop/Workshop-4-SFU.mp4"><strong>▶ How the Cloudflare Realtime SFU works</strong></a> · 1:34
+    </td>
+    <td width="50%">
+      <video controls preload="none" width="100%" poster="videos/workshop/Library-preview.jpg" src="videos/workshop/Workshop-4-Library.mp4">
+        <a href="videos/workshop/Workshop-4-Library.mp4"><img src="videos/workshop/Library-preview.jpg" alt="Watch how the library keeps Alice’s call running when she changes cameras"></a>
+      </video>
+      <a href="videos/workshop/Workshop-4-Library.mp4"><strong>▶ Push and pull with effect-cloudflare-webrtc</strong></a> · 4:25
+    </td>
+  </tr>
+</table>
+
 Suppose Alice shares her camera with Bob. To push or pull a track, each
 browser sends setup requests through your server.
 
@@ -198,6 +215,7 @@ startButton.onclick = () => media.acquire().catch(console.error);
 
 // The buttons
 micButton.onclick = () => mic.toggleBroadcasting().catch(console.error);
+cameraButton.onclick = () => camera.toggleBroadcasting().catch(console.error);
 mic.isBroadcasting.subscribe((isBroadcasting) => {
   micButton.innerText = isBroadcasting ? "Mute" : "Unmute";
 });
@@ -287,31 +305,76 @@ again.
 
 For microphones and cameras, capture and broadcasting have separate controls.
 
-- Use `stopBroadcasting()` to mute outgoing audio or video while keeping capture active.
-  Use `startBroadcasting()` to resume sending audio or video.
+- `camera.stopBroadcasting()` and toggling video off send black frames on the
+  open push. The camera stays live while `localMonitorTrack` has subscribers.
+  If there are none, or the last one leaves while video is off, capture stops.
+  Starting again reuses the live track or reacquires the camera as needed.
+  Muting the microphone keeps local audio active.
 - Call `media.acquire()` from a user action to request both idle devices in one
   browser call. The browser controls how many prompts appear. Handle rejection
   in the button handler and let the user try either device separately.
 - For one device, call `media.microphone.acquire()` or `media.camera.acquire()`.
   Standalone `createMicrophoneSource()` and `createCameraSource()` work the same way.
-  Subscribing and setting the initial broadcast preference leave capture idle.
+  Subscribing does not start the first capture. After an automatic camera
+  release, the first new `localMonitorTrack` subscriber restarts local video
+  if the browser still reports `granted`. The push keeps sending black frames.
+  After `release()`, or if permission is unknown, denied or requires a prompt,
+  call `acquire()` to open the device again.
   Calling `startBroadcasting()` or toggling on starts that device if needed.
   Both return promises that reject if capture fails.
-- Capture continues while muted or unsubscribed. Call `camera.release()` to
-  release the camera, `media.release()` to release both, or `media.dispose()`
-  when finished. Reacquiring preserves the broadcast settings.
+- `release()` frees a device and preserves its broadcast preference. Use
+  `stopBroadcasting()` for camera off so a later preview stays local.
+  Call `media.release()` to release both or `media.dispose()` when finished.
 - Read `isAcquiring` while waiting for permission or the first track.
-  `isAcquired` becomes true when the track is available and stays true while muted.
+  `isAcquired` stays true for a muted microphone or a live camera preview.
 - Use `localMonitorTrack` for a local level meter or a “you're muted”
-  reminder. It can carry live audio while muted. Push `broadcastTrack`
-  for the call. Pushing `localMonitorTrack` would bypass mute.
+  reminder. It can carry live audio while muted. `push` and `usePushedTrack`
+  accept only a source's `broadcastTrack`, which follows the broadcast controls.
 - `broadcastTrack` and `localMonitorTrack` are active only while they have a
   subscriber. A push is a subscriber.
+
+**Breaking change for push inputs:** `push`, `pushStream` and `usePushedTrack`
+now require a source's `broadcastTrack`. For example, replace `client.push(track)`
+or `client.push(camera.localMonitorTrack)` with `client.push(camera.broadcastTrack)`.
+Use `camera.localMonitorTrack` only for local previews. This keeps live video
+out of the call when broadcasting is off.
 
 When migrating device controls, replace `enable()` with `await acquire()` and
 `disable()` with `await release()`. Remove the old `enabled` and `keepSourceAlive`
 options. To unmute directly, `await mic.startBroadcasting()` is sufficient.
 Screen sharing retains its existing controls.
+
+### SFU server events
+
+Use `onServerEvent` to connect before you have a track to push or pull.
+You can also subscribe during a call. No camera or microphone is required.
+
+```ts
+const unsubscribe = client.onServerEvent(({ data }) => {
+  // Check the payload before using it.
+  if (typeof data === "string") console.log(data);
+});
+
+// When you no longer need server events:
+unsubscribe();
+```
+
+Every session waits for the peer connection to connect and the `server-events`
+DataChannel to open before it pushes or pulls a track. This also applies on
+reconnect, even without listeners. If you use a custom proxy, allow
+`POST /sessions/:id/datachannels/establish` and `PUT /sessions/:id/renegotiate`.
+If setup fails, the session cannot start media.
+
+Listeners share one channel per session and follow
+reconnects. A listener keeps the session open. When the last listener leaves,
+active pushes and pulls continue. Firefox still reserves a video section
+without a track to prevent codec conflicts when a video pull precedes a push.
+
+[Cloudflare documents the channel setup](https://developers.cloudflare.com/realtime/sfu/get-started/connection-patterns/#send-messages-between-two-endpoints)
+but does not specify a message format. The library delivers the browser's
+`MessageEvent<unknown>` without parsing `data`. Pass a second callback to
+`onServerEvent` to handle terminal errors. Use `client.sessionState`
+to check the connection. The channel can be open without receiving messages.
 
 ### Connection statistics
 

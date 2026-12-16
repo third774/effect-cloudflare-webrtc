@@ -1,0 +1,94 @@
+[
+  [
+    512,
+    "Imagine you're building a video calling app.|Alice wants to share her camera with Bob.|Sounds simple enough.|But what happens when Alice changes cameras?|Or loses her connection?|How do you keep Bob's video playing?|That's where Effect Cloudflare WebRTC comes in.|It's a library that helps you build video calls on Cloudflare Realtime."
+  ],
+  [
+    246,
+    "Let's start with two operations: push and pull.|Alice's app pushes her camera track to Cloudflare.|The library gives her app the metadata that identifies it."
+  ],
+  [
+    132,
+    "Her app decides who gets that metadata.|Watch the yellow ticket head to Bob."
+  ],
+  [
+    190,
+    "Subscribe to the metadata once.|Each time the track is published, this callback sends its details over the app's open WebSocket."
+  ],
+  [
+    136,
+    "The ticket tells Bob which track to pull.|The video itself comes through Cloudflare."
+  ],
+  [
+    265,
+    "Bob calls pull once, with a value that can change.|When a message arrives, his app updates that same value.|The subscription puts each new track on screen."
+  ],
+  [
+    902,
+    "Before Alice can share her camera,|she needs to give the browser permission to use it.|Your app decides when to ask for access.|You can request both devices together,|or ask separately.|But acquiring a camera does more than open a device.|The library keeps track of which cameras are available|and tries to keep a working video track ready for Alice.|Alice can check her camera before anyone else sees her.|The library gives her app two separate outputs:|a local preview and a broadcast track.|Only the broadcast track can be pushed.|By default, it sends black frames until Alice starts broadcasting."
+  ],
+  [
+    359,
+    "Alice prefers her USB webcam.|Watch what happens when she unplugs it.|The library switches to her laptop camera.|And when she plugs her webcam back in,|the library switches back.|All of this happens without another call to push."
+  ],
+  [
+    273,
+    "The broadcast track is a value that changes over time.|When the camera changes,|the library replaces the track on the existing sender.|Bob keeps watching without another call to pull."
+  ],
+  [
+    463,
+    "Watch both sides when Alice mutes.|The library swaps in a silent track.|Bob stays subscribed, but hears silence.|Alice's microphone is still live locally,|so her app can warn her when she's speaking while muted.|And there's no wait to reopen the mic when she unmutes.|That helps Bob catch her first word."
+  ],
+  [
+    442,
+    "Turning off the camera works a little differently.|When Alice stops broadcasting video,|the library releases her camera.|If nothing else is using it, the light goes out.|Her browser keeps sending black frames,|so the push stays open.|When Alice turns video back on,|the library reacquires the camera."
+  ],
+  [
+    179,
+    "What does push handle behind the scenes?|The library creates a WebRTC offer describing what Alice wants to send."
+  ],
+  [
+    259,
+    "Your server checks her permissions.|The library's server helper adds the secret and forwards the request.|The library applies Cloudflare's answer in Alice's browser."
+  ],
+  [
+    148,
+    "Now Bob opens six camera tiles at once.|Does his browser have to negotiate six times?"
+  ],
+  [
+    232,
+    "The library batches simultaneous pulls.|Here, all six fit in one request.|The default limit is 32 tracks per request."
+  ],
+  [
+    213,
+    "Negotiations on the same connection take turns.|If Bob starts sharing his screen during that batch,|the next negotiation waits."
+  ],
+  [
+    160,
+    "But each pull still has its own state.|One unavailable camera can retry while the other five play."
+  ],
+  [
+    215,
+    "Now Alice loses her connection.|The library gives a brief interruption time to clear.|If the session fails, it retries with increasing delays."
+  ],
+  [
+    262,
+    "A webcam swap changed the input.|A lost session changes the address.|The library publishes again automatically. Same track name, new session ID."
+  ],
+  [
+    127,
+    "Remember that callback?|It sends the new metadata without another call to push."
+  ],
+  [
+    185,
+    "Bob's app updates the same value it used the first time.|His existing call to pull delivers a fresh track to the video element."
+  ],
+  [
+    153,
+    "When Alice leaves, her app closes the push,|releases the devices,|and disposes of the client."
+  ],
+  [
+    296,
+    "One push, one pull.|Your app chooses who subscribes.|Cloudflare forwards the media. The library handles negotiation, device changes and retries."
+  ]
+]

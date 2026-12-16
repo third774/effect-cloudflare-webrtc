@@ -1,0 +1,14 @@
+{
+  "code": "camera.stopBroadcasting()",
+  "resume_code": "await camera.startBroadcasting()",
+  "narration": [
+    "Turning off the camera works a little differently.",
+    "When Alice stops broadcasting video,",
+    "the library releases her camera.",
+    "If nothing else is using it, the light goes out.",
+    "Her browser keeps sending black frames,",
+    "so the push stays open.",
+    "When Alice turns video back on,",
+    "the library reacquires the camera."
+  ]
+}

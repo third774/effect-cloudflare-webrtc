@@ -114,24 +114,24 @@ microphone and the audio sink stop.
 
 The options are all optional:
 
-| Option                   | Default         | What it does                                                                                                                            |
-| ------------------------ | --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `prefix`                 | `"/realtime"`   | The path or the full URL of the server route.                                                                                           |
-| `credentials`            | `"same-origin"` | The `credentials` of `fetch`. Use `"include"` for a route on a different origin.                                                        |
-| `headers`                | none            | Headers for each request. A function is called for each request, for example for a token that changes.                                  |
-| `apiExtraParams`         | none            | Added to the query string of each request.                                                                                              |
-| `iceServers`             | none            | Use these ICE servers, and do not request them from the route.                                                                          |
-| `tracePropagation`       | `true`          | Adds `traceparent` and `b3` headers to each request. Set it to `false` for a route on a different origin that does not allow them.      |
-| `sessionRetry`           | see below       | The retry policy when the session cannot be made or fails. A `Schedule` that gets the error as its input.                               |
-| `trackRetry`             | see below       | The retry policy of each push and each pull.                                                                                            |
-| `negotiationTimeout`     | 5 s             | The time limit of each API request (but not of a pull), of each SDP call of the browser, and of the wait for a stable signaling state.  |
-| `pullTimeout`            | 15 s            | The time limit of a pull request. The SFU answers only when each track has media, or after about 8 s.                                   |
-| `iceDisconnectedTimeout` | 7 s             | How long the ICE connection can stay `disconnected` before the session is replaced.                                                     |
-| `sessionIdleTimeout`     | 5 s             | How long the session stays open after the last push or pull closes.                                                                     |
-| `sessionStableAfter`     | 10 s            | How long a session must stay connected before the retry delay starts again from its first value.                                        |
-| `maxBatchSize`           | 32              | The maximum number of tracks in one request (1 to 64).                                                                                  |
-| `maxApiHistory`          | 100             | How many API requests and responses `realtime.history` keeps.                                                                           |
-| `reserveVideoSection`    | Firefox: true   | Each session first pushes a video section with no track. In Firefox, this prevents an SFU error when a video push follows a video pull. |
+| Option                   | Default         | What it does                                                                                                                                          |
+| ------------------------ | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix`                 | `"/realtime"`   | The path or the full URL of the server route.                                                                                                         |
+| `credentials`            | `"same-origin"` | The `credentials` of `fetch`. Use `"include"` for a route on a different origin.                                                                      |
+| `headers`                | none            | Headers for each request. A function is called for each request, for example for a token that changes.                                                |
+| `apiExtraParams`         | none            | Added to the query string of each request.                                                                                                            |
+| `iceServers`             | none            | Use these ICE servers, and do not request them from the route.                                                                                        |
+| `tracePropagation`       | `true`          | Adds `traceparent` and `b3` headers to each request. Set it to `false` for a route on a different origin that does not allow them.                    |
+| `sessionRetry`           | see below       | The retry policy when the session cannot be made or fails. A `Schedule` that gets the error as its input.                                             |
+| `trackRetry`             | see below       | The retry policy of each push and each pull.                                                                                                          |
+| `negotiationTimeout`     | 5 s             | The time limit of each API request (but not of a pull), of each SDP call of the browser, and of the wait for a stable signaling state.                |
+| `pullTimeout`            | 15 s            | The time limit of a pull request. The SFU answers only when each track has media, or after about 8 s.                                                 |
+| `iceDisconnectedTimeout` | 7 s             | How long the ICE connection can stay `disconnected` before the session is replaced.                                                                   |
+| `sessionIdleTimeout`     | 5 s             | How long the session stays open after the last push, pull or server event listener ends.                                                              |
+| `sessionStableAfter`     | 10 s            | How long a session must stay connected before the retry delay starts again from its first value.                                                      |
+| `maxBatchSize`           | 32              | The maximum number of tracks in one request (1 to 64).                                                                                                |
+| `maxApiHistory`          | 100             | How many API requests and responses `realtime.history` keeps.                                                                                         |
+| `reserveVideoSection`    | Firefox: true   | After server-events opens, reserve a video section before other media. In Firefox, this prevents an SFU error when a video push follows a video pull. |
 
 The default retry policy is `defaultRetrySchedule`: the first delay is
 250 ms, each delay is two times the delay before it, the maximum delay is
@@ -155,12 +155,38 @@ When the retries of a push or a pull stop, its state becomes `Failed`. When
 the retries of the session stop, the session state becomes `Failed`, and
 each push and each pull fails with `SessionFailed`.
 
-The session starts with the first push or pull. Nothing is sent before that.
+The session starts with the first push, pull or `serverEvents` subscription.
+Each session, including a replacement, establishes `server-events` and sends
+its answer to the SFU. It waits for a connected peer and an open channel
+before any push or pull, even without subscribers. If the channel closes
+unexpectedly, the client starts session recovery.
+
+## SFU server events
+
+Run `realtime.serverEvents` to start or keep a session without media. All
+subscribers share one negotiated `server-events` channel per session. They
+follow session replacements. Closing the scope below stops this listener.
+
+```ts
+yield *
+  realtime.serverEvents.pipe(
+    Stream.runForEach(({ data }) =>
+      typeof data === "string" ? Effect.logDebug(data) : Effect.void
+    ),
+    Effect.forkScoped
+  );
+```
+
+Cloudflare does not specify a payload schema. The stream delivers
+`MessageEvent<unknown>` without decoding its data. A silent channel is normal.
+There is no replay. Slow listeners can miss messages after 256 queued events.
+The stream fails with `SessionError` if the SFU denies access or the session
+exhausts its retries.
 
 ## Push
 
 `realtime.push(source, options)` publishes a track while the scope is open.
-`source` is a `Stream` of tracks. When the stream gives a new track, the
+Pass the source's `broadcastTrack` to `push` or `pushStream`. When it gives a new track, the
 sender changes to the new track with `replaceTrack`. There is no new
 negotiation, and other users do not pull again. The `broadcastTrack` of
 `MicrophoneSource`, `CameraSource` and `ScreenShareSource` is such a stream.
@@ -282,13 +308,13 @@ yield *
   );
 ```
 
-| Session state  | Meaning                                                                        |
-| -------------- | ------------------------------------------------------------------------------ |
-| `Idle`         | No push and no pull is open. There is no peer connection.                      |
-| `Connecting`   | The session and the ICE servers are requested (`attempt`).                     |
-| `Open`         | The peer connection exists (`sessionId`, `peerConnection`, `connectionState`). |
-| `Reconnecting` | The session failed (`error`). A new session is made after the retry delay.     |
-| `Failed`       | The retries of the session stopped (`error`). No new session is made.          |
+| Session state  | Meaning                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------------------------- |
+| `Idle`         | No session is in use. There is no peer connection.                                                             |
+| `Connecting`   | The client sets up the session, ICE and server-events (`attempt`).                                             |
+| `Open`         | Setup completed. Check `connectionState` for later changes (`sessionId`, `peerConnection`, `connectionState`). |
+| `Reconnecting` | The session failed (`error`). A new session is made after the retry delay.                                     |
+| `Failed`       | The retries of the session stopped (`error`). No new session is made.                                          |
 
 | Push state          | Meaning                                                                             |
 | ------------------- | ----------------------------------------------------------------------------------- |
@@ -337,7 +363,7 @@ const makeControls = Effect.gen(function* () {
     unmute: media.microphone.startBroadcasting,
     mute: media.microphone.stopBroadcasting,
     cameraOn: media.camera.startBroadcasting,
-    cameraOff: media.camera.release,
+    cameraOff: media.camera.stopBroadcasting,
     releaseBoth: media.release
   };
 });
@@ -345,8 +371,8 @@ const makeControls = Effect.gen(function* () {
 
 For one device, run `media.microphone.acquire` or `media.camera.acquire` independently.
 Standalone `MicrophoneSource.make` and `CameraSource.make` have the same lifecycle.
-Capture lasts until release, failure, or scope closure, even without subscribers.
-Releasing preserves the broadcast preference. Each device accepts these options.
+An explicit `release` stops capture and preserves the broadcast preference.
+Each device accepts these options.
 
 | Option          | Default                 | What it does                                                                |
 | --------------- | ----------------------- | --------------------------------------------------------------------------- |
@@ -358,21 +384,24 @@ Releasing preserves the broadcast preference. Each device accepts these options.
 The `broadcastTrack` changes between the content track and the fallback
 track. Push it once, and mute with the broadcast:
 
-- `startBroadcasting`, `stopBroadcasting`, `toggleBroadcasting`: unmute and
-  mute. Starting or toggling on acquires that device if needed and waits for
-  a usable track. Handle acquisition errors in the calling effect. Muting
-  keeps capture active. Use `release` to free the device.
+- `startBroadcasting` and toggling on acquire the device if needed and wait for
+  a usable track. Handle acquisition errors in the calling effect.
+  `stopBroadcasting` and toggling off send the fallback. The microphone stays
+  active. The camera stops immediately if `localMonitorTrack` has no subscribers.
+  Otherwise, it stops when the last preview closes, unless broadcasting resumes.
 - `isAcquiring` is true while waiting for the first usable track. `isAcquired`
-  stays true while muted. `isBroadcasting` requires an active broadcast consumer.
+  stays true for a muted microphone. `isBroadcasting` requires an active broadcast consumer.
 - `localMonitorTrack`: the content track also while the broadcast is
   stopped, for a "you talk while you are muted" message.
 - `errors`: a `Stream` of each `DevicesExhausted`, `MediaAccessError` and
   `TransformFailed`. An error also disables the source.
 - `addTransform(transform)`: adds a transformation while the scope is open.
 
-Subscribing to `broadcastTrack` or `localMonitorTrack` never requests permission.
-A push can use the fallback track before acquisition. Removing the last
-subscriber leaves the device acquired.
+Subscriptions do not start the first capture. After automatic camera release,
+the first new `localMonitorTrack` subscriber restarts capture if the browser
+still reports `granted`. Only the preview receives live video. An explicit
+`release` cancels this behavior. If permission is unknown, denied or requires
+a prompt, use `acquire` to start capture. A push alone uses the fallback.
 
 If one device is already active, `media.acquire` reuses it and requests only
 the missing device. If a joint request fails, handle the error from

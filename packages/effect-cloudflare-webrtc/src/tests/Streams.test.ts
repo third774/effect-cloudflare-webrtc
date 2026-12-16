@@ -1,3 +1,4 @@
+import { fakeStream } from "./fakes/broadcast";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -24,7 +25,7 @@ describe("Stream helpers", () => {
       return Effect.gen(function* () {
         const seen: TrackMetadata[] = [];
         const fiber = yield* pushStream(
-          Stream.make(new FakeMediaStreamTrack("audio")),
+          fakeStream(Stream.make(new FakeMediaStreamTrack("audio"))),
           { trackName: "mic" }
         ).pipe(
           Stream.runForEach((metadata) =>
@@ -51,7 +52,7 @@ describe("Stream helpers", () => {
         body: { errorCode: "invalid_params" }
       });
       const fiber = yield* pushStream(
-        Stream.make(new FakeMediaStreamTrack("audio"))
+        fakeStream(Stream.make(new FakeMediaStreamTrack("audio")))
       ).pipe(Stream.runDrain, Effect.flip, Effect.forkChild);
       yield* advance(20);
       expect(yield* Fiber.join(fiber)).toMatchObject({
@@ -112,7 +113,7 @@ describe("Stream helpers", () => {
       });
       return Effect.gen(function* () {
         const pushFiber = yield* pushStream(
-          Stream.make(new FakeMediaStreamTrack("audio"))
+          fakeStream(Stream.make(new FakeMediaStreamTrack("audio")))
         ).pipe(Stream.runDrain, Effect.flip, Effect.forkChild);
         const pullFiber = yield* pullStream(remote).pipe(
           Stream.runDrain,

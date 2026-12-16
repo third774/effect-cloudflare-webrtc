@@ -6,7 +6,9 @@ import {
   useSyncExternalStore
 } from "react";
 
-import { isReadable, Store } from "../client/Readable";
+import { Store } from "../client/Readable";
+import type { BroadcastTrack } from "../client/sources";
+import { broadcastOutput, requireBroadcast } from "../internal/Broadcast";
 
 import type {
   RealtimeClient,
@@ -47,18 +49,17 @@ const noTrack = new Store<MediaStreamTrack | undefined>(undefined);
  */
 export function usePushedTrack(
   realtime: RealtimeClient,
-  source: MediaStreamTrack | Readable<MediaStreamTrack | undefined> | undefined,
+  source: BroadcastTrack,
   options: { sendEncodings?: RTCRtpEncodingParameters[] } = {}
 ): { metadata: TrackMetadata | undefined; state: PushState } {
-  const [current] = useState(
-    () => new Store<MediaStreamTrack | undefined>(undefined)
+  const [current] = useState(() =>
+    broadcastOutput(new Store<MediaStreamTrack | undefined>(undefined))
   );
   const [pushed, setPushed] = useState<PushedTrack>();
 
   useEffect(() => {
-    if (isReadable(source)) return source.subscribe(current.set);
-    current.set(source);
-    return undefined;
+    requireBroadcast(source);
+    return source.subscribe(current.set);
   }, [current, source]);
 
   const encodings = JSON.stringify(options.sendEncodings ?? null);

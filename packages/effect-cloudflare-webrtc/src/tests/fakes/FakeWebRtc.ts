@@ -225,6 +225,41 @@ function parseFakeOffer(sdp: string | undefined): FakeOffer {
   return { receive };
 }
 
+class FakeDataChannel extends EventTarget implements RTCDataChannel {
+  binaryType: BinaryType = "arraybuffer";
+  bufferedAmount = 0;
+  bufferedAmountLowThreshold = 0;
+  maxPacketLifeTime = null;
+  maxRetransmits = null;
+  onbufferedamountlow = null;
+  onclose = null;
+  onclosing = null;
+  onerror = null;
+  onmessage = null;
+  onopen = null;
+  ordered = true;
+  protocol = "";
+  readyState: RTCDataChannelState = "connecting";
+  constructor(
+    readonly label: string,
+    readonly id: number | null,
+    readonly negotiated: boolean
+  ) {
+    super();
+  }
+  open() {
+    this.readyState = "open";
+    this.dispatchEvent(new Event("open"));
+  }
+  close() {
+    this.readyState = "closed";
+    this.dispatchEvent(new Event("close"));
+  }
+  send(): void {
+    notImplemented("send");
+  }
+}
+
 export class FakePeerConnection
   extends EventTarget
   implements RTCPeerConnection
@@ -234,7 +269,7 @@ export class FakePeerConnection
   currentLocalDescription: RTCSessionDescription | null = null;
   currentRemoteDescription: RTCSessionDescription | null = null;
   iceConnectionState: RTCIceConnectionState = "new";
-  readonly iceGatheringState: RTCIceGatheringState = "new";
+  readonly iceGatheringState: RTCIceGatheringState = "complete";
   get localDescription() {
     return this.pendingLocalDescription ?? this.currentLocalDescription;
   }
@@ -569,8 +604,19 @@ export class FakePeerConnection
   addTrack(): RTCRtpSender {
     return notImplemented("addTrack");
   }
-  createDataChannel(): RTCDataChannel {
-    return notImplemented("createDataChannel");
+  autoOpen = true;
+  channel?: FakeDataChannel;
+  createDataChannel(
+    label: string,
+    options?: RTCDataChannelInit
+  ): RTCDataChannel {
+    this.channel = new FakeDataChannel(
+      label,
+      options?.id ?? null,
+      options?.negotiated ?? false
+    );
+    if (this.autoOpen) this.channel.open();
+    return this.channel;
   }
   getConfiguration(): RTCConfiguration {
     return this.configuration;

@@ -1,0 +1,140 @@
+1
+00:00:01,333 --> 00:00:03,250
+Alice shares her camera with Bob.
+
+2
+00:00:03,250 --> 00:00:05,583
+Now four more friends want to watch.
+
+3
+00:00:05,583 --> 00:00:09,333
+Does her laptop have to upload
+the same video five times?
+
+4
+00:00:09,333 --> 00:00:11,333
+Watch the cable on the left.
+
+5
+00:00:11,333 --> 00:00:16,833
+Alice sends her camera track once
+to a selective forwarding unit, or SFU.
+
+6
+00:00:16,833 --> 00:00:19,750
+It forwards the video
+to each subscriber.
+
+7
+00:00:19,750 --> 00:00:22,875
+Cloudflare gives us one logical SFU.
+
+8
+00:00:22,875 --> 00:00:24,542
+Let's peek inside.
+
+9
+00:00:24,542 --> 00:00:27,708
+Alice is in Chicago,
+and Bob's in London.
+
+10
+00:00:27,708 --> 00:00:31,792
+These faint lines show possible routes
+through Cloudflare's network.
+
+11
+00:00:31,792 --> 00:00:33,458
+Bob subscribes.
+
+12
+00:00:33,458 --> 00:00:37,917
+Follow the blue thread from Chicago
+to London, and out to Bob.
+
+13
+00:00:37,917 --> 00:00:40,583
+Two more friends in London tune in.
+
+14
+00:00:40,583 --> 00:00:42,750
+Watch where the thread splits.
+
+15
+00:00:42,750 --> 00:00:46,458
+One copy crosses the Atlantic
+for all three viewers.
+
+16
+00:00:46,458 --> 00:00:49,792
+When two friends in Tokyo join,
+another branch grows.
+
+17
+00:00:49,792 --> 00:00:52,750
+Alice still sends
+just one camera track.
+
+18
+00:00:52,750 --> 00:00:55,375
+That branching shape
+is a distribution tree.
+
+19
+00:00:55,375 --> 00:00:57,167
+Each track gets its own.
+
+20
+00:00:57,167 --> 00:00:59,792
+But who decides
+which tracks go where?
+
+21
+00:00:59,792 --> 00:01:01,292
+That's up to your app.
+
+22
+00:01:01,292 --> 00:01:05,500
+Your app decides who pushes tracks
+to the SFU and who pulls them.
+
+23
+00:01:05,500 --> 00:01:08,417
+The SFU takes care
+of delivering them.
+
+24
+00:01:08,417 --> 00:01:10,375
+Now Bob turns on his microphone.
+
+25
+00:01:10,375 --> 00:01:14,625
+Follow the gold thread back to Alice,
+and to just one friend in Tokyo.
+
+26
+00:01:14,625 --> 00:01:18,583
+That friend stops listening to Bob,
+but keeps watching Alice.
+
+27
+00:01:18,583 --> 00:01:20,458
+The gold branch disappears.
+
+28
+00:01:20,458 --> 00:01:22,208
+The blue one stays.
+
+29
+00:01:22,208 --> 00:01:25,917
+Five viewers.
+Just one upload from Alice.
+
+30
+00:01:25,917 --> 00:01:30,375
+Cloudflare handles the fan-out,
+sending each copy the shortest way.
+
+31
+00:01:30,375 --> 00:01:33,333
+Alice's laptop still sends one copy.

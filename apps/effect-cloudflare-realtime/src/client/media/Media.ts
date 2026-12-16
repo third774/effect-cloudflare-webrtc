@@ -176,7 +176,7 @@ export class Media extends Context.Service<Media, {
       )
 
       // The track is published while the stream runs.
-      const pushed = (track: Stream.Stream<MediaStreamTrack>) =>
+      const pushed = (track: typeof camera.broadcastTrack) =>
         Stream.unwrap(Effect.map(realtime.push(track), (handle) => handle.metadata)).pipe(
           Stream.map(toTrackRef),
           Stream.prepend([null])
@@ -268,7 +268,7 @@ export class Media extends Context.Service<Media, {
           : microphone.stopBroadcasting,
         setCamera: (enabled) => enabled
           ? reportAccessError(camera.startBroadcasting)
-          : camera.release,
+          : camera.stopBroadcasting,
         setScreenshare: (enabled) => enabled ? screenshare.startBroadcasting : screenshare.disable,
         selectMicrophone: (deviceId) => select(microphone, deviceId),
         selectCamera: (deviceId) => select(camera, deviceId),

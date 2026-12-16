@@ -99,9 +99,12 @@ describe("Pull", () => {
         expect(peerConnection.operations).toEqual([
           "setRemoteDescription:offer",
           "createAnswer",
+          "setLocalDescription:answer",
+          "setRemoteDescription:offer",
+          "createAnswer",
           "setLocalDescription:answer"
         ]);
-        expect(env.sfu.requestsTo("/renegotiate")[0]?.body).toEqual({
+        expect(env.sfu.requestsTo("/renegotiate")[1]?.body).toEqual({
           sessionDescription: { type: "answer", sdp: "{}" }
         });
         expect(live.track).toBe(peerConnection.transceiver("0").receiver.track);
@@ -664,15 +667,16 @@ describe("Pull", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
+        const realtime = yield* RealtimeClient;
+        yield* waitFor(yield* realtime.pull(remote("anchor")), "Live");
         env.sfu.respondOnce("/renegotiate", {
           status: 406,
           body: { errorCode: "invalid_session_description" }
         });
-        const realtime = yield* RealtimeClient;
         const pulled = yield* realtime.pull(remote("camera"));
         yield* waitFor(pulled, "Live", 500);
         expect(env.peerConnections.created).toHaveLength(2);
-        expect(env.sfu.requestsTo("/renegotiate")).toHaveLength(2);
+        expect(env.sfu.requestsTo("/renegotiate")).toHaveLength(5);
       }).pipe(Effect.provide(env.layer));
     }
   );

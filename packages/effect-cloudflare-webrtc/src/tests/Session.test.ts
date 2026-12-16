@@ -1,3 +1,4 @@
+import { fakeStream } from "./fakes/broadcast";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -10,6 +11,7 @@ import { RealtimeClient } from "../effect/client/RealtimeClient";
 import { FakeMediaStreamTrack } from "./fakes/FakeWebRtc";
 import {
   advance,
+  eventually,
   makeTestEnvironment,
   waitForTag as waitForState
 } from "./helpers";
@@ -21,7 +23,7 @@ const tag = (state: SessionState) => state._tag;
 /** Keeps a session open by a push that waits for its first track. */
 const useSession = Effect.gen(function* () {
   const realtime = yield* RealtimeClient;
-  yield* realtime.push(Stream.never);
+  yield* realtime.push(fakeStream(Stream.never));
   return realtime;
 });
 
@@ -35,7 +37,33 @@ const waitForTag = <Tag extends SessionState["_tag"]>(
   });
 
 describe("Session", () => {
-  it.effect("SESS-02 nothing is requested until the first push or pull", () => {
+  it.effect(
+    "a rejected server-events handshake fails the session before media",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const realtime = yield* RealtimeClient;
+        env.sfu.respondOnce("/datachannels/establish", {
+          status: 403,
+          body: {}
+        });
+        const failure = yield* Effect.flip(
+          Stream.runDrain(realtime.serverEvents)
+        );
+        expect(failure).toMatchObject({
+          _tag: "ApiResponseError",
+          status: 403
+        });
+        expect(yield* realtime.sessionState.get).toMatchObject({
+          _tag: "Failed"
+        });
+        expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(0);
+        expect(env.sfu.requestsTo("/datachannels/establish")).toHaveLength(1);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect("SESS-02 an unused client makes no requests", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
       const realtime = yield* RealtimeClient;
@@ -56,7 +84,12 @@ describe("Session", () => {
         expect(state).toMatchObject({ _tag: "Open", sessionId: "session-0" });
         expect(
           env.sfu.requests.map((r) => `${r.method} ${r.path}`).sort()
-        ).toEqual(["GET /generate-ice-servers", "POST /sessions/new"]);
+        ).toEqual([
+          "GET /generate-ice-servers",
+          "POST /sessions/new",
+          "POST /sessions/session-0/datachannels/establish",
+          "PUT /sessions/session-0/renegotiate"
+        ]);
         expect(env.peerConnections.created).toHaveLength(1);
         expect(env.peerConnections.latest().configuration).toEqual({
           iceServers: [{ urls: ["stun:stun.fake:3478"] }],
@@ -82,13 +115,69 @@ describe("Session", () => {
   );
 
   it.effect(
-    "SESS-06 BUG-08 the state is Open before the connection is connected",
+    "SESS-06 Open requires both a connected peer and an open data channel",
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        yield* useSession;
-        const state = yield* waitForTag("Open");
-        expect(state).toMatchObject({ connectionState: "new" });
+        env.peerConnections.configure = (pc) => {
+          pc.autoConnect = false;
+          pc.autoOpen = false;
+        };
+        const realtime = yield* useSession;
+        yield* advance(20);
+        const pc = env.peerConnections.latest();
+        expect(pc.channel).toMatchObject({
+          label: "server-events",
+          negotiated: true,
+          id: 0
+        });
+        expect(tag(yield* realtime.sessionState.get)).not.toBe("Open");
+        pc.setConnectionState("connected");
+        yield* advance(10);
+        expect(tag(yield* realtime.sessionState.get)).not.toBe("Open");
+        pc.channel?.open();
+        expect(yield* waitForTag("Open")).toMatchObject({
+          connectionState: "connected"
+        });
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect(
+    "push and pull wait for server-events on every session without listeners",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        env.peerConnections.configure = (pc) => {
+          pc.autoOpen = false;
+        };
+        const realtime = yield* RealtimeClient;
+        const push = yield* realtime.push(
+          fakeStream(Stream.make(new FakeMediaStreamTrack("audio")))
+        );
+        const pull = yield* realtime.pull({
+          location: "remote",
+          sessionId: "publisher",
+          trackName: "video"
+        });
+        for (const index of [0, 1]) {
+          const channel = yield* eventually(
+            () => env.peerConnections.created[index]?.channel,
+            600
+          );
+          yield* advance(20);
+          expect(env.sfu.requestsTo("/datachannels/establish")).toHaveLength(
+            index + 1
+          );
+          expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(index * 2);
+          channel.open();
+          yield* waitForState(push.state.get, "Published");
+          yield* waitForState(pull.state.get, "Live");
+          expect(env.sfu.requestsTo("/tracks/new")).toHaveLength(
+            (index + 1) * 2
+          );
+          if (index === 0) channel.close();
+        }
       }).pipe(Effect.provide(env.layer));
     }
   );
@@ -131,7 +220,9 @@ describe("Session", () => {
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
-        yield* realtime.push(Stream.never).pipe(Scope.provide(scope));
+        yield* realtime
+          .push(fakeStream(Stream.never))
+          .pipe(Scope.provide(scope));
         yield* waitForTag("Open");
         yield* Scope.close(scope, Exit.void);
         yield* advance(4000);
@@ -150,11 +241,13 @@ describe("Session", () => {
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
-        yield* realtime.push(Stream.never).pipe(Scope.provide(scope));
+        yield* realtime
+          .push(fakeStream(Stream.never))
+          .pipe(Scope.provide(scope));
         yield* waitForTag("Open");
         yield* Scope.close(scope, Exit.void);
         yield* advance(3000);
-        yield* realtime.push(Stream.never);
+        yield* realtime.push(fakeStream(Stream.never));
         yield* advance(6000);
         expect(yield* realtime.sessionState.get).toMatchObject({
           _tag: "Open",
@@ -276,7 +369,7 @@ describe("Session", () => {
       return Effect.gen(function* () {
         yield* useSession;
         yield* waitForTag("Open");
-        // Each session is made, and fails before it is connected.
+        // Each session fails before the stability timer expires.
         env.peerConnections.latest().setConnectionState("failed");
         yield* advance(260);
         expect(env.peerConnections.created).toHaveLength(2);
@@ -396,13 +489,15 @@ describe("Session", () => {
           body: { errorCode: "unauthorized" }
         });
         const scope = yield* Scope.make();
-        yield* realtime.push(Stream.never).pipe(Scope.provide(scope));
+        yield* realtime
+          .push(fakeStream(Stream.never))
+          .pipe(Scope.provide(scope));
         yield* waitForTag("Failed");
         yield* Scope.close(scope, Exit.void);
         yield* advance(5100);
         expect(tag(yield* realtime.sessionState.get)).toBe("Idle");
         env.sfu.reset();
-        yield* realtime.push(Stream.never);
+        yield* realtime.push(fakeStream(Stream.never));
         yield* waitForTag("Open");
         expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
         expect(env.peerConnections.created).toHaveLength(1);
@@ -466,7 +561,9 @@ describe("Session", () => {
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
         const seen: string[] = [];
-        yield* realtime.push(Stream.make(new FakeMediaStreamTrack("audio")));
+        yield* realtime.push(
+          fakeStream(Stream.make(new FakeMediaStreamTrack("audio")))
+        );
         yield* waitForTag("Open");
         yield* advance(20);
         yield* realtime.transceivers.pipe(
@@ -480,7 +577,9 @@ describe("Session", () => {
         yield* advance(5);
         // The first transceiver was added before the subscription.
         expect(seen).toEqual([]);
-        yield* realtime.push(Stream.make(new FakeMediaStreamTrack("video")));
+        yield* realtime.push(
+          fakeStream(Stream.make(new FakeMediaStreamTrack("video")))
+        );
         yield* advance(20);
         expect(seen).toEqual(["send:1"]);
       }).pipe(Effect.provide(env.layer));

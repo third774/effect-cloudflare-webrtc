@@ -2,6 +2,7 @@
 // pulls, closes and waits. The SFU must have one open track for each open
 // push and for each remote track that is pulled (two pulls of a track share
 // it), also when a close comes before the negotiation ends.
+import { fakeStream } from "../fakes/broadcast";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Latch from "effect/Latch";
@@ -92,7 +93,7 @@ const run = (commands: ReadonlyArray<Command>) => {
         case "Push": {
           const scope = yield* Scope.make();
           yield* realtime
-            .push(Stream.make(new FakeMediaStreamTrack("audio")), {
+            .push(fakeStream(Stream.make(new FakeMediaStreamTrack("audio"))), {
               trackName: `track-${step}`
             })
             .pipe(Scope.provide(scope));
@@ -248,9 +249,12 @@ it("isolates outstanding operations across peer and ICE failures", async () => {
                 : Effect.void;
           if (push)
             yield* realtime
-              .push(Stream.make(new FakeMediaStreamTrack("audio")), {
-                trackName: "pending"
-              })
+              .push(
+                fakeStream(Stream.make(new FakeMediaStreamTrack("audio"))),
+                {
+                  trackName: "pending"
+                }
+              )
               .pipe(Scope.provide(pending));
           else
             yield* realtime

@@ -1,3 +1,4 @@
+import { fakeStream } from "./fakes/broadcast";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -76,7 +77,7 @@ describe("Subscribable", () => {
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
         const pushed = yield* realtime.push(
-          Stream.make(new FakeMediaStreamTrack("audio")),
+          fakeStream(Stream.make(new FakeMediaStreamTrack("audio"))),
           { trackName: "mic" }
         );
         const seen: TrackMetadata[] = [];

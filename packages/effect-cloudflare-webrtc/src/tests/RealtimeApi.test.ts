@@ -27,6 +27,47 @@ const withApi = <A, E>(
 const session = { sessionId: "session-0", token: undefined };
 
 describe("RealtimeApi", () => {
+  it.effect(
+    "server-events accepts additional fields and checks the channel allocation",
+    () =>
+      withApi((api, sfu) =>
+        Effect.gen(function* () {
+          const path = "/datachannels/establish";
+          const offer = {
+            sessionDescription: { type: "offer", sdp: "offer" },
+            dataChannel: {
+              dataChannelName: "server-events",
+              id: 0,
+              future: true
+            },
+            future: { version: 2 }
+          };
+          sfu.respondOnce(path, { status: 200, body: offer });
+          const result = yield* api.establishServerEvents(session);
+          expect(result.dataChannel.id).toBe(0);
+          expect(sfu.requests[0]?.body).toEqual({
+            dataChannel: {
+              location: "remote",
+              dataChannelName: "server-events"
+            }
+          });
+          for (const dataChannel of [
+            { dataChannelName: "other", id: 1 },
+            { dataChannelName: "server-events", id: 65535 },
+            { errorCode: "not_found" }
+          ]) {
+            sfu.respondOnce(path, {
+              status: 200,
+              body: { ...offer, dataChannel }
+            });
+            const error = yield* Effect.flip(
+              api.establishServerEvents(session)
+            );
+            expect(error._tag).toBe("ApiInvalidResponse");
+          }
+        })
+      )
+  );
   it.effect("API-01 each request uses the prefix", () =>
     withApi((api, sfu) =>
       Effect.gen(function* () {

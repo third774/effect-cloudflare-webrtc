@@ -1,5 +1,6 @@
 // The page of the live tests on the plain API. It has the same
 // `window.live` functions as `page.ts`, which uses the Effect API.
+import { fakeBroadcast } from "../src/tests/fakes/broadcast";
 import { createRealtimeClient } from "../src/client/index";
 import { writable } from "../src/client/Readable";
 
@@ -116,11 +117,15 @@ async function receivedBytes(track: MediaStreamTrack): Promise<number> {
 }
 
 const live: LiveApi = {
+  messages: [],
+  listen: () => {
+    realtime.onServerEvent((event) => live.messages.push(event.data));
+  },
   log,
   publishedMetadata,
 
   publish: async (trackName: string) => {
-    const pushed = realtime.push(canvasTrack(), { trackName });
+    const pushed = realtime.push(fakeBroadcast(canvasTrack()), { trackName });
     pushes.set(trackName, pushed);
     pushed.state.subscribe((state) => {
       note(`push ${trackName}: ${describe(state)}`);

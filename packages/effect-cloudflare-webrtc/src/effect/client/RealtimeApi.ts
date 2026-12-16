@@ -21,6 +21,7 @@ import {
   ErrorBody,
   IceServersResponse,
   NewSessionResponse,
+  ServerEventsOffer,
   TracksResponse
 } from "./internal/schemas";
 
@@ -73,6 +74,9 @@ export class RealtimeApi extends Context.Service<
   RealtimeApi,
   {
     readonly newSession: Effect.Effect<SessionAuth, ApiError>;
+    readonly establishServerEvents: (
+      session: SessionAuth
+    ) => Effect.Effect<typeof ServerEventsOffer.Type, ApiError>;
     readonly iceServers: Effect.Effect<ReadonlyArray<RTCIceServer>, ApiError>;
     /** Publishes local tracks. `offer` is the SDP of the local offer. */
     readonly pushTracks: (
@@ -281,6 +285,21 @@ const make = (config?: RealtimeConfig) =>
           }))
         )
       ),
+      establishServerEvents: (session) =>
+        request(
+          "POST",
+          sessionPath(session, "/datachannels/establish"),
+          ServerEventsOffer,
+          {
+            session,
+            body: {
+              dataChannel: {
+                location: "remote",
+                dataChannelName: "server-events"
+              }
+            }
+          }
+        ),
       pushTracks: (session, offer, tracks) =>
         request("POST", sessionPath(session, "/tracks/new"), TracksResponse, {
           session,

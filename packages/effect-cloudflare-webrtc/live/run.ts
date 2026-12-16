@@ -5,6 +5,7 @@
 //   npm run live                 all browsers, the two APIs
 //   npm run live -- chromium     one browser
 //   npm run live -- plain        one API ("effect" or "plain")
+//   npm run live -- --server-events   only the server-events scenario
 //   npm run live -- --serve      only the server, for a manual test
 //
 // It needs `live/.env` with SFU_APP_ID and SFU_APP_TOKEN. Git ignores the
@@ -214,6 +215,97 @@ function closedTracks(entry: HistoryEntry): number {
 /** The log of a page, for the detail of a failed step. */
 async function logOf(page: Page): Promise<string> {
   return (await page.evaluate(() => window.live.log)).slice(-8).join(" | ");
+}
+
+async function runServerEventsScenario(
+  open: () => Promise<Page>,
+  step: Report
+) {
+  const page = await open();
+  try {
+    await page.evaluate(() => {
+      // Cloudflare does not publish a message format. Exercise the actual
+      // negotiated channel with synthetic messages once the transport opens.
+      const create = RTCPeerConnection.prototype.createDataChannel;
+      RTCPeerConnection.prototype.createDataChannel = function (
+        label,
+        options
+      ) {
+        const channel = create.call(this, label, options);
+        if (label === "server-events") {
+          channel.addEventListener("open", () => {
+            for (const data of [
+              "not JSON",
+              '{"future":true}',
+              new ArrayBuffer(3)
+            ]) {
+              channel.dispatchEvent(new MessageEvent("message", { data }));
+            }
+          });
+        }
+        return channel;
+      };
+      window.live.listen();
+      window.live.listen();
+    });
+    const delivered = await until(
+      () =>
+        page.evaluate(async () => {
+          const { messages } = window.live;
+          // Firefox finishes its video reservation after channel.open.
+          const current = await window.live.session();
+          return (
+            current.tag === "Open" &&
+            messages.filter((x) => x === "not JSON").length === 2 &&
+            messages.filter((x) => x === '{"future":true}').length === 2 &&
+            messages.filter(
+              (x) => x instanceof ArrayBuffer && x.byteLength === 3
+            ).length === 2
+          );
+        }),
+      15000
+    );
+    const session = await page.evaluate(() => window.live.session());
+    const history = await page.evaluate(() => window.live.history());
+    step(
+      "two listeners share one open server-events channel before media",
+      delivered === true &&
+        session.connectionState === "connected" &&
+        history.filter((entry) =>
+          isResponseFor(entry, "/datachannels/establish")
+        ).length === 1,
+      history
+        .filter((entry) => entry.type === "response")
+        .map((entry) => `${entry.endpoint.split("/").at(-1)} ${entry.status}`)
+        .join(", ")
+    );
+    if (!delivered) return;
+    await page.evaluate(() => window.live.publish("after-events"));
+    const published = await until(() =>
+      page.evaluate(() => window.live.publishedMetadata[0])
+    );
+    step(
+      "publish on the same session after server-events",
+      published !== undefined && published.sessionId === session.sessionId
+    );
+    await page.evaluate(() => window.live.killConnection());
+    const replacement = await until(() =>
+      page.evaluate(async () => {
+        const current = await window.live.session();
+        return current.connectionState === "connected" &&
+          window.live.messages.filter((item) => item === "not JSON").length ===
+            4
+          ? current.sessionId
+          : undefined;
+      })
+    );
+    step(
+      "server-events listeners follow the replacement session",
+      replacement !== undefined && replacement !== session.sessionId
+    );
+  } finally {
+    await page.close();
+  }
 }
 
 async function runBatchCloseScenario(
@@ -471,8 +563,7 @@ async function runFirstSectionCloseScenario(
   const remote = await open();
   const local = await open();
   try {
-    // The pull comes first, so that its media section is the first one of
-    // the session of `local`. That section has the BUNDLE tag.
+    // Exercise a video push after a video pull on the same session.
     await remote.evaluate(() => window.live.publish("remote"));
     const remoteTrack = await until(
       () => remote.evaluate(() => window.live.publishedMetadata[0]),
@@ -625,6 +716,10 @@ async function runBrowser(
   };
 
   try {
+    if (process.argv.includes("--server-events")) {
+      await runServerEventsScenario(open, step);
+      return steps;
+    }
     const publisher = await open();
     const subscriber = await open();
     const started = Date.now();
@@ -861,6 +956,7 @@ async function runBrowser(
       problems.map(describeEvent).join(" || ")
     );
 
+    await runServerEventsScenario(open, step);
     // The scenarios of BUG-56, BUG-57, BUG-22, and BUG-59 use the Effect API.
     if (api === "effect") {
       await runBatchCloseScenario(open, step);
