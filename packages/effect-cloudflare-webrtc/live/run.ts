@@ -250,9 +250,12 @@ async function runServerEventsScenario(
     });
     const delivered = await until(
       () =>
-        page.evaluate(() => {
+        page.evaluate(async () => {
           const { messages } = window.live;
+          // Firefox finishes its video reservation after channel.open.
+          const current = await window.live.session();
           return (
+            current.tag === "Open" &&
             messages.filter((x) => x === "not JSON").length === 2 &&
             messages.filter((x) => x === '{"future":true}').length === 2 &&
             messages.filter(
@@ -286,17 +289,19 @@ async function runServerEventsScenario(
       published !== undefined && published.sessionId === session.sessionId
     );
     await page.evaluate(() => window.live.killConnection());
-    const resumed = await until(() =>
-      page.evaluate(
-        () =>
+    const replacement = await until(() =>
+      page.evaluate(async () => {
+        const current = await window.live.session();
+        return current.connectionState === "connected" &&
           window.live.messages.filter((item) => item === "not JSON").length ===
-          4
-      )
+            4
+          ? current.sessionId
+          : undefined;
+      })
     );
-    const replacement = await page.evaluate(() => window.live.session());
     step(
       "server-events listeners follow the replacement session",
-      resumed === true && replacement.sessionId !== session.sessionId
+      replacement !== undefined && replacement !== session.sessionId
     );
   } finally {
     await page.close();
