@@ -198,6 +198,7 @@ startButton.onclick = () => media.acquire().catch(console.error);
 
 // The buttons
 micButton.onclick = () => mic.toggleBroadcasting().catch(console.error);
+cameraButton.onclick = () => camera.toggleBroadcasting().catch(console.error);
 mic.isBroadcasting.subscribe((isBroadcasting) => {
   micButton.innerText = isBroadcasting ? "Mute" : "Unmute";
 });
@@ -287,24 +288,31 @@ again.
 
 For microphones and cameras, capture and broadcasting have separate controls.
 
-- Use `stopBroadcasting()` to mute outgoing audio or video while keeping capture active.
-  Use `startBroadcasting()` to resume sending audio or video.
+- `camera.stopBroadcasting()` and toggling video off send black frames on the
+  open push. The camera stays live while `localMonitorTrack` has subscribers.
+  If there are none, or the last one leaves while video is off, capture stops.
+  Starting again reuses the live track or reacquires the camera as needed.
+  Muting the microphone keeps local audio active.
 - Call `media.acquire()` from a user action to request both idle devices in one
   browser call. The browser controls how many prompts appear. Handle rejection
   in the button handler and let the user try either device separately.
 - For one device, call `media.microphone.acquire()` or `media.camera.acquire()`.
   Standalone `createMicrophoneSource()` and `createCameraSource()` work the same way.
-  Subscribing and setting the initial broadcast preference leave capture idle.
+  Subscribing does not start the first capture. After an automatic camera
+  release, the first new `localMonitorTrack` subscriber restarts local video
+  if the browser still reports `granted`. The push keeps sending black frames.
+  After `release()`, or if permission is unknown, denied or requires a prompt,
+  call `acquire()` to open the device again.
   Calling `startBroadcasting()` or toggling on starts that device if needed.
   Both return promises that reject if capture fails.
-- Capture continues while muted or unsubscribed. Call `camera.release()` to
-  release the camera, `media.release()` to release both, or `media.dispose()`
-  when finished. Reacquiring preserves the broadcast settings.
+- `release()` frees a device and preserves its broadcast preference. Use
+  `stopBroadcasting()` for camera off so a later preview stays local.
+  Call `media.release()` to release both or `media.dispose()` when finished.
 - Read `isAcquiring` while waiting for permission or the first track.
-  `isAcquired` becomes true when the track is available and stays true while muted.
+  `isAcquired` stays true for a muted microphone or a live camera preview.
 - Use `localMonitorTrack` for a local level meter or a “you're muted”
-  reminder. It can carry live audio while muted. Push `broadcastTrack`
-  for the call. Pushing `localMonitorTrack` would bypass mute.
+  reminder. It can carry live audio while muted. `push` and `usePushedTrack`
+  accept only a source's `broadcastTrack`, which follows the broadcast controls.
 - `broadcastTrack` and `localMonitorTrack` are active only while they have a
   subscriber. A push is a subscriber.
 

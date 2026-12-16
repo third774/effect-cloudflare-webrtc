@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -76,6 +77,38 @@ describe("MicrophoneSource and CameraSource", () => {
       yield* eventually(() => media.liveTracks().length === 0);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "the last preview releases an idle camera but not a broadcasting camera",
+    () => {
+      const { media, fallbackTrack, layer } = setup();
+      return Effect.gen(function* () {
+        const camera = yield* CameraSource.make({ fallbackTrack });
+        yield* camera.startBroadcasting;
+        const preview = Stream.runDrain(camera.localMonitorTrack).pipe(
+          Effect.forkScoped
+        );
+        const first = yield* preview;
+        const second = yield* preview;
+        yield* advance(5);
+        yield* camera.stopBroadcasting;
+        yield* Fiber.interrupt(first);
+        expect(yield* camera.isAcquired.get).toBe(true);
+        yield* camera.startBroadcasting;
+        yield* Fiber.interrupt(second);
+        expect(yield* camera.isAcquired.get).toBe(true);
+        const last = yield* preview;
+        yield* advance(5);
+        yield* camera.stopBroadcasting;
+        expect(yield* camera.isAcquired.get).toBe(true);
+        yield* Fiber.interrupt(last);
+        yield* eventually(() => media.liveTracks().length === 0);
+        expect(yield* camera.isAcquired.get).toBe(false);
+        expect(yield* camera.isAcquiring.get).toBe(false);
+        expect(media.userMediaCalls).toHaveLength(1);
+      }).pipe(Effect.provide(layer));
+    }
+  );
 
   it.effect(
     "MC-01 DEV-04 the device list and the permission state of the kind are given",

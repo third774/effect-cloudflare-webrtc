@@ -16,6 +16,7 @@ import { MediaDevices } from "../effect/client/MediaDevices";
 import { ScreenShareSource as CoreScreenShareSource } from "../effect/client/ScreenShareSource";
 import { forward, runtimeServices, settle, streamOf } from "./internal";
 import { Store } from "./Readable";
+import { broadcastOutput, type Broadcast } from "../internal/Broadcast";
 
 import type { AudioSinkElement } from "../effect/client/AudioSink";
 import type {
@@ -45,6 +46,8 @@ export type TrackTransform = (
   context: { signal: AbortSignal }
 ) => MediaStreamTrack | Promise<MediaStreamTrack>;
 
+export type BroadcastTrack = Broadcast<Readable<MediaStreamTrack | undefined>>;
+
 export interface TrackSource {
   /**
    * The track to push. It is the content track while the source is enabled
@@ -52,7 +55,7 @@ export interface TrackSource {
    * conditions. It is active only while it has a subscriber. With no
    * subscriber, the value is `undefined`.
    */
-  readonly broadcastTrack: Readable<MediaStreamTrack | undefined>;
+  readonly broadcastTrack: BroadcastTrack;
   /**
    * The content track while the source is enabled, also when the broadcast
    * is stopped. It is active only while it has a subscriber.
@@ -93,7 +96,7 @@ export interface DeviceSource extends Omit<
 > {
   /** Acquire this device if necessary and send its track. */
   startBroadcasting(): Promise<void>;
-  /** Turning on acquires if needed. Muting keeps the device acquired. */
+  /** Turning off keeps the microphone and any active camera previews live. */
   toggleBroadcasting(): Promise<void>;
   /** Request the device and wait for the first usable track. */
   acquire(): Promise<void>;
@@ -350,7 +353,9 @@ const plainTrack = <Handle, E extends SourceError>(
   lazy: Lazy<Handle>,
   pick: (handle: Handle) => CoreTrack<E>
 ): Omit<ScreenShareTrack, "startBroadcasting" | "toggleBroadcasting"> => ({
-  broadcastTrack: lazy.track((handle) => pick(handle).broadcastTrack),
+  broadcastTrack: broadcastOutput(
+    lazy.track((handle) => pick(handle).broadcastTrack)
+  ),
   localMonitorTrack: lazy.track((handle) => pick(handle).localMonitorTrack),
   isBroadcasting: lazy.state(false, (handle) => pick(handle).isBroadcasting),
   stopBroadcasting: () =>

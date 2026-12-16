@@ -14,6 +14,7 @@ export type { LogEntry, LogLevel } from "./logging";
 export type {
   AudioSink,
   AudioSinkOptions,
+  BroadcastTrack,
   TrackSource,
   DeviceSource,
   DeviceSourceOptions,

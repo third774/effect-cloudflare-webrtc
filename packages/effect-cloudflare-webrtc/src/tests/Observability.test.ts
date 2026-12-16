@@ -1,3 +1,4 @@
+import { fakeBroadcast, fakeStream } from "./fakes/broadcast";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -92,7 +93,7 @@ describe("Observability", () => {
     const tracer = makeRecordingTracer();
     return Effect.gen(function* () {
       const realtime = yield* RealtimeClient;
-      const pushed = yield* realtime.push(Stream.make(audio()), {
+      const pushed = yield* realtime.push(fakeStream(Stream.make(audio())), {
         trackName: "mic"
       });
       yield* waitForTag(pushed.state.get, "Published");
@@ -128,7 +129,7 @@ describe("Observability", () => {
         body: { errorCode: "temporarily_unavailable_error" }
       });
       const realtime = yield* RealtimeClient;
-      const pushed = yield* realtime.push(Stream.make(audio()), {
+      const pushed = yield* realtime.push(fakeStream(Stream.make(audio())), {
         trackName: "mic"
       });
       yield* waitForTag(pushed.state.get, "Published", 500);
@@ -201,7 +202,7 @@ describe("Observability", () => {
         body: { errorCode: "temporarily_unavailable_error" }
       });
       const realtime = yield* RealtimeClient;
-      const pushed = yield* realtime.push(Stream.make(audio()), {
+      const pushed = yield* realtime.push(fakeStream(Stream.make(audio())), {
         trackName: "mic"
       });
       yield* waitForTag(pushed.state.get, "Published", 500);
@@ -231,7 +232,7 @@ describe("BUG-55 Q-12", () => {
     // Two redirects in a row are one series, so there is one error.
     sfu.respondOnce("/sessions/new", "redirect");
     sfu.respondOnce("/sessions/new", "redirect");
-    const pushed = realtime.push(audio());
+    const pushed = realtime.push(fakeBroadcast(audio()));
     await until(() => pushed.metadata.get());
 
     const errors = entries.filter((entry) => entry.level === "error");

@@ -1,3 +1,4 @@
+import { fakeStream } from "./fakes/broadcast";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -21,7 +22,7 @@ const tag = (state: SessionState) => state._tag;
 /** Keeps a session open by a push that waits for its first track. */
 const useSession = Effect.gen(function* () {
   const realtime = yield* RealtimeClient;
-  yield* realtime.push(Stream.never);
+  yield* realtime.push(fakeStream(Stream.never));
   return realtime;
 });
 
@@ -131,7 +132,9 @@ describe("Session", () => {
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
-        yield* realtime.push(Stream.never).pipe(Scope.provide(scope));
+        yield* realtime
+          .push(fakeStream(Stream.never))
+          .pipe(Scope.provide(scope));
         yield* waitForTag("Open");
         yield* Scope.close(scope, Exit.void);
         yield* advance(4000);
@@ -150,11 +153,13 @@ describe("Session", () => {
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
-        yield* realtime.push(Stream.never).pipe(Scope.provide(scope));
+        yield* realtime
+          .push(fakeStream(Stream.never))
+          .pipe(Scope.provide(scope));
         yield* waitForTag("Open");
         yield* Scope.close(scope, Exit.void);
         yield* advance(3000);
-        yield* realtime.push(Stream.never);
+        yield* realtime.push(fakeStream(Stream.never));
         yield* advance(6000);
         expect(yield* realtime.sessionState.get).toMatchObject({
           _tag: "Open",
@@ -396,13 +401,15 @@ describe("Session", () => {
           body: { errorCode: "unauthorized" }
         });
         const scope = yield* Scope.make();
-        yield* realtime.push(Stream.never).pipe(Scope.provide(scope));
+        yield* realtime
+          .push(fakeStream(Stream.never))
+          .pipe(Scope.provide(scope));
         yield* waitForTag("Failed");
         yield* Scope.close(scope, Exit.void);
         yield* advance(5100);
         expect(tag(yield* realtime.sessionState.get)).toBe("Idle");
         env.sfu.reset();
-        yield* realtime.push(Stream.never);
+        yield* realtime.push(fakeStream(Stream.never));
         yield* waitForTag("Open");
         expect(env.sfu.requestsTo("/sessions/new")).toHaveLength(2);
         expect(env.peerConnections.created).toHaveLength(1);
@@ -466,7 +473,9 @@ describe("Session", () => {
       return Effect.gen(function* () {
         const realtime = yield* RealtimeClient;
         const seen: string[] = [];
-        yield* realtime.push(Stream.make(new FakeMediaStreamTrack("audio")));
+        yield* realtime.push(
+          fakeStream(Stream.make(new FakeMediaStreamTrack("audio")))
+        );
         yield* waitForTag("Open");
         yield* advance(20);
         yield* realtime.transceivers.pipe(
@@ -480,7 +489,9 @@ describe("Session", () => {
         yield* advance(5);
         // The first transceiver was added before the subscription.
         expect(seen).toEqual([]);
-        yield* realtime.push(Stream.make(new FakeMediaStreamTrack("video")));
+        yield* realtime.push(
+          fakeStream(Stream.make(new FakeMediaStreamTrack("video")))
+        );
         yield* advance(20);
         expect(seen).toEqual(["send:1"]);
       }).pipe(Effect.provide(env.layer));

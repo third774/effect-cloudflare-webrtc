@@ -160,7 +160,7 @@ The session starts with the first push or pull. Nothing is sent before that.
 ## Push
 
 `realtime.push(source, options)` publishes a track while the scope is open.
-`source` is a `Stream` of tracks. When the stream gives a new track, the
+Pass the source's `broadcastTrack` to `push` or `pushStream`. When it gives a new track, the
 sender changes to the new track with `replaceTrack`. There is no new
 negotiation, and other users do not pull again. The `broadcastTrack` of
 `MicrophoneSource`, `CameraSource` and `ScreenShareSource` is such a stream.
@@ -337,7 +337,7 @@ const makeControls = Effect.gen(function* () {
     unmute: media.microphone.startBroadcasting,
     mute: media.microphone.stopBroadcasting,
     cameraOn: media.camera.startBroadcasting,
-    cameraOff: media.camera.release,
+    cameraOff: media.camera.stopBroadcasting,
     releaseBoth: media.release
   };
 });
@@ -345,8 +345,8 @@ const makeControls = Effect.gen(function* () {
 
 For one device, run `media.microphone.acquire` or `media.camera.acquire` independently.
 Standalone `MicrophoneSource.make` and `CameraSource.make` have the same lifecycle.
-Capture lasts until release, failure, or scope closure, even without subscribers.
-Releasing preserves the broadcast preference. Each device accepts these options.
+An explicit `release` stops capture and preserves the broadcast preference.
+Each device accepts these options.
 
 | Option          | Default                 | What it does                                                                |
 | --------------- | ----------------------- | --------------------------------------------------------------------------- |
@@ -358,21 +358,24 @@ Releasing preserves the broadcast preference. Each device accepts these options.
 The `broadcastTrack` changes between the content track and the fallback
 track. Push it once, and mute with the broadcast:
 
-- `startBroadcasting`, `stopBroadcasting`, `toggleBroadcasting`: unmute and
-  mute. Starting or toggling on acquires that device if needed and waits for
-  a usable track. Handle acquisition errors in the calling effect. Muting
-  keeps capture active. Use `release` to free the device.
+- `startBroadcasting` and toggling on acquire the device if needed and wait for
+  a usable track. Handle acquisition errors in the calling effect.
+  `stopBroadcasting` and toggling off send the fallback. The microphone stays
+  active. The camera stops immediately if `localMonitorTrack` has no subscribers.
+  Otherwise, it stops when the last preview closes, unless broadcasting resumes.
 - `isAcquiring` is true while waiting for the first usable track. `isAcquired`
-  stays true while muted. `isBroadcasting` requires an active broadcast consumer.
+  stays true for a muted microphone. `isBroadcasting` requires an active broadcast consumer.
 - `localMonitorTrack`: the content track also while the broadcast is
   stopped, for a "you talk while you are muted" message.
 - `errors`: a `Stream` of each `DevicesExhausted`, `MediaAccessError` and
   `TransformFailed`. An error also disables the source.
 - `addTransform(transform)`: adds a transformation while the scope is open.
 
-Subscribing to `broadcastTrack` or `localMonitorTrack` never requests permission.
-A push can use the fallback track before acquisition. Removing the last
-subscriber leaves the device acquired.
+Subscriptions do not start the first capture. After automatic camera release,
+the first new `localMonitorTrack` subscriber restarts capture if the browser
+still reports `granted`. Only the preview receives live video. An explicit
+`release` cancels this behavior. If permission is unknown, denied or requires
+a prompt, use `acquire` to start capture. A push alone uses the fallback.
 
 If one device is already active, `media.acquire` reuses it and requests only
 the missing device. If a joint request fails, handle the error from

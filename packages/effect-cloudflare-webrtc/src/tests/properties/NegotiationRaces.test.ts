@@ -1,3 +1,4 @@
+import { fakeStream } from "../fakes/broadcast";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
@@ -196,9 +197,12 @@ it("recovers queued work after a signaling failure before or after SFU allocatio
             const first = yield* Scope.make(),
               second = yield* Scope.make();
             const push = () =>
-              realtime.push(Stream.make(new FakeMediaStreamTrack("audio")), {
-                trackName: "mic"
-              });
+              realtime.push(
+                fakeStream(Stream.make(new FakeMediaStreamTrack("audio"))),
+                {
+                  trackName: "mic"
+                }
+              );
             const pull = () => realtime.pull(remote("camera"));
             const pullFirst = step === "createAnswer";
             const publish = push().pipe(
@@ -355,9 +359,12 @@ it("recovers pushes and pulls when the request or its acknowledgement is lost", 
             const scope = yield* Scope.make();
             const consumer = push
               ? yield* rt
-                  .push(Stream.make(new FakeMediaStreamTrack("video")), {
-                    trackName: "camera"
-                  })
+                  .push(
+                    fakeStream(Stream.make(new FakeMediaStreamTrack("video"))),
+                    {
+                      trackName: "camera"
+                    }
+                  )
                   .pipe(Scope.provide(scope))
               : yield* rt.pull(remote("camera")).pipe(Scope.provide(scope));
             const dispatch = yield* eventually(() => f.controls.pending[0]);

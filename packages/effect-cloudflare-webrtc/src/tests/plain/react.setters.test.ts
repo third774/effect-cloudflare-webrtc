@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fakeBroadcast } from "../fakes/broadcast";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -44,7 +45,7 @@ describe("React setters during negotiation", () => {
         },
         holdBody: true
       });
-      const track = new FakeMediaStreamTrack("audio");
+      const track = fakeBroadcast(new FakeMediaStreamTrack("audio"));
       const { result, rerender } = renderHook(
         ({ maxBitrate }) =>
           usePushedTrack(realtime, track, {

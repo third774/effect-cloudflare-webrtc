@@ -1,3 +1,4 @@
+import { fakeBroadcast } from "../fakes/broadcast";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { setLogLevel } from "../../client/logging";
@@ -30,7 +31,7 @@ afterEach(async () => {
 describe("plain createRealtimeClient", () => {
   it("push gives the metadata as a Readable, and close closes the track", async () => {
     const { sfu, realtime } = client();
-    const pushed = realtime.push(audio(), { trackName: "mic" });
+    const pushed = realtime.push(fakeBroadcast(audio()), { trackName: "mic" });
     expect(pushed.trackName).toBe("mic");
     expect(pushed.state.get()).toEqual({ _tag: "WaitingForTrack" });
     expect(pushed.metadata.get()).toBeUndefined();
@@ -57,7 +58,7 @@ describe("plain createRealtimeClient", () => {
 
   it("push with a Readable waits for a track, and a new track replaces it with no negotiation", async () => {
     const { sfu, peerConnections, realtime } = client();
-    const source = writable<MediaStreamTrack | undefined>(undefined);
+    const source = fakeBroadcast();
     const pushed = realtime.push(source);
     await sleep(20);
     expect(pushed.state.get()._tag).toBe("WaitingForTrack");
@@ -74,7 +75,7 @@ describe("plain createRealtimeClient", () => {
 
   it("a push that is closed immediately makes no request", async () => {
     const { sfu, realtime } = client();
-    const pushed = realtime.push(audio());
+    const pushed = realtime.push(fakeBroadcast(audio()));
     await pushed.close();
     await sleep(20);
     expect(sfu.requestsTo("/tracks/new")).toHaveLength(0);
@@ -132,7 +133,7 @@ describe("plain createRealtimeClient", () => {
       events.push(`${entry.type} ${entry.endpoint.split("/").at(-1)}`)
     );
     realtime.onTransceiver((event) => directions.push(event.direction));
-    const pushed = realtime.push(audio());
+    const pushed = realtime.push(fakeBroadcast(audio()));
     await until(() => pushed.metadata.get());
     expect(events).toContain("request new");
     expect(directions).toEqual(["send"]);
@@ -152,7 +153,7 @@ describe("plain createRealtimeClient", () => {
     const stop = realtime.onStats((stats) => sessions.push(stats.sessionId), {
       interval: 5
     });
-    const pushed = realtime.push(audio());
+    const pushed = realtime.push(fakeBroadcast(audio()));
     await until(() => sessions.length > 0);
     expect(pushed.metadata.get()?.sessionId).toBe(sessions[0]);
 
@@ -170,7 +171,7 @@ describe("plain createRealtimeClient", () => {
       retry: { initialDelay: 5 }
     });
     sfu.respondOnce("/sessions/new", "redirect");
-    const pushed = realtime.push(audio());
+    const pushed = realtime.push(fakeBroadcast(audio()));
     await until(() => pushed.metadata.get());
     expect(redirects).toBe(1);
   });
@@ -183,7 +184,7 @@ describe("plain createRealtimeClient", () => {
       status: 503,
       body: { errorCode: "temporarily_unavailable_error" }
     });
-    const pushed = realtime.push(audio());
+    const pushed = realtime.push(fakeBroadcast(audio()));
     const failed = await until(() => {
       const state = pushed.state.get();
       return state._tag === "Failed" ? state : undefined;
@@ -194,7 +195,7 @@ describe("plain createRealtimeClient", () => {
 
   it("dispose closes the handles and the session", async () => {
     const { peerConnections, realtime } = makePlainClient();
-    const pushed = realtime.push(audio());
+    const pushed = realtime.push(fakeBroadcast(audio()));
     await until(() => pushed.metadata.get());
     await realtime.dispose();
     expect(pushed.state.get()).toEqual({ _tag: "Closed" });
@@ -206,7 +207,7 @@ describe("plain createRealtimeClient", () => {
     const { peerConnections, realtime } = client({
       logger: (entry) => entries.push(entry)
     });
-    const pushed = realtime.push(audio());
+    const pushed = realtime.push(fakeBroadcast(audio()));
     await until(() => pushed.metadata.get());
     const { sender } = peerConnections.latest().transceiver("0");
     entries.length = 0;
@@ -250,7 +251,7 @@ describe("plain createRealtimeClient", () => {
       retry: { initialDelay: 1 }
     });
     sfu.respondOnce("/sessions/new", "network-error");
-    const pushed = realtime.push(audio());
+    const pushed = realtime.push(fakeBroadcast(audio()));
     await until(() => pushed.metadata.get());
     const levels = new Set(entries.map((entry) => entry.level));
     expect(levels.has("warn")).toBe(true);
@@ -267,13 +268,13 @@ describe("plain createRealtimeClient", () => {
       retry: { initialDelay: 1 }
     });
     sfu.respondOnce("/sessions/new", "network-error");
-    const pushed = realtime.push(audio());
+    const pushed = realtime.push(fakeBroadcast(audio()));
     await until(() => pushed.metadata.get());
     expect(entries).toEqual([]);
 
     setLogLevel("warn");
     sfu.respondOnce("/tracks/new", "network-error");
-    const second = realtime.push(audio());
+    const second = realtime.push(fakeBroadcast(audio()));
     await until(() => second.metadata.get());
     expect(entries.length).toBeGreaterThan(0);
     expect(entries.every((entry) => entry.level !== "info")).toBe(true);

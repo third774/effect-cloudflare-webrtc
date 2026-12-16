@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { writable } from "../../client/Readable";
 import { FakeMediaStream, makeDevice } from "../fakes/FakeMedia";
 import { FakeMediaStreamTrack } from "../fakes/FakeWebRtc";
-import { makePlainSources, sleep, until } from "./helpers";
+import { makePlainClient, makePlainSources, sleep, until } from "./helpers";
 
 import type { AudioSinkElement } from "../../effect/client/AudioSink";
 import type { SourceError } from "../../client/types";
@@ -196,8 +196,101 @@ describe("plain media sources", () => {
     await camera.acquire();
     await until(() => tracks.seen.at(-1)?.label === "Camera");
     camera.stopBroadcasting();
-    await camera.release();
     await until(() => enabled.seen.at(-1) === false);
+  });
+
+  it("only an automatically released camera resumes for a new preview", async () => {
+    const { media, createCameraSource } = setup();
+    media.permissions.camera.set("granted");
+    const camera = createCameraSource();
+    const outgoing = collect(camera.broadcastTrack);
+    const initial = collect(camera.localMonitorTrack);
+    await until(() => initial.seen.at(-1)?.label === "fallback video");
+    expect(media.userMediaCalls).toHaveLength(0);
+    initial.stop();
+    await camera.startBroadcasting();
+    await until(() => outgoing.seen.at(-1)?.label === "Camera");
+    camera.stopBroadcasting();
+    await until(() => media.liveTracks().length === 0);
+    const first = collect(camera.localMonitorTrack);
+    await until(() => first.seen.at(-1)?.label === "Camera");
+    expect(outgoing.seen.at(-1)?.label).toBe("fallback video");
+    await camera.acquire();
+    expect(media.userMediaCalls).toHaveLength(2);
+    first.stop();
+    await until(() => media.liveTracks().length === 0);
+    const second = collect(camera.localMonitorTrack);
+    await until(() => second.seen.at(-1)?.label === "Camera");
+    second.stop();
+    await until(() => media.liveTracks().length === 0);
+    await camera.release();
+    const afterRelease = collect(camera.localMonitorTrack);
+    await until(() => afterRelease.seen.at(-1)?.label === "fallback video");
+    expect(media.userMediaCalls).toHaveLength(3);
+    await camera.dispose();
+  });
+
+  it("a preview cannot request camera permission after automatic release", async () => {
+    const { media, createCameraSource } = setup();
+    media.permissions.camera.set("granted");
+    const camera = createCameraSource();
+    await camera.startBroadcasting();
+    camera.stopBroadcasting();
+    await until(() => media.liveTracks().length === 0);
+    const permission = collect(camera.permissionState);
+    media.permissions.camera.set("prompt");
+    await until(() => permission.seen.at(-1) === "prompt");
+    const preview = collect(camera.localMonitorTrack);
+    await until(() => preview.seen.at(-1)?.label === "fallback video");
+    expect(media.userMediaCalls).toHaveLength(1);
+    await camera.dispose();
+  });
+
+  it("camera off keeps the preview live and sends black video on the same sender", async () => {
+    const { media, createCameraSource } = setup();
+    const camera = createCameraSource();
+    const preview = collect(camera.localMonitorTrack);
+    const { realtime, peerConnections, sfu } = makePlainClient();
+    try {
+      // @ts-expect-error A local preview bypasses the broadcast control.
+      expect(() => realtime.push(camera.localMonitorTrack)).toThrow(TypeError);
+      await camera.startBroadcasting();
+      const first = await until(() => media.liveTracks()[0]);
+      // @ts-expect-error A single track cannot follow camera changes.
+      expect(() => realtime.push(first)).toThrow(TypeError);
+      const push = realtime.push(camera.broadcastTrack);
+      await until(() => push.metadata.get());
+      const { sender } = peerConnections.latest().transceiver("0");
+      await until(() => sender.track === first);
+      await until(() => preview.seen.at(-1) === first);
+      await camera.toggleBroadcasting();
+      await until(() => sender.track?.label === "fallback video");
+      expect(preview.seen.at(-1)).toBe(first);
+      expect(first.readyState).toBe("live");
+      await camera.toggleBroadcasting();
+      await until(() => sender.track === first);
+      expect(media.userMediaCalls).toHaveLength(1);
+      camera.stopBroadcasting();
+      await until(() => sender.track?.label === "fallback video");
+      expect(first.readyState).toBe("live");
+      preview.stop();
+      await until(
+        () =>
+          media.liveTracks().length === 0 &&
+          sender.track?.label === "fallback video"
+      );
+      await camera.acquire();
+      expect(sender.track?.label).toBe("fallback video");
+      await camera.startBroadcasting();
+      await until(() => sender.track === media.liveTracks()[0]);
+      await camera.toggleBroadcasting();
+      await until(() => media.liveTracks().length === 0);
+      expect(sfu.requestsTo("/tracks/new")).toHaveLength(1);
+    } finally {
+      preview.stop();
+      await realtime.dispose();
+      await camera.dispose();
+    }
   });
 
   it("a command before the first subscriber is applied", async () => {

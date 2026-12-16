@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import { fakeStream } from "../fakes/broadcast";
 import * as Fiber from "effect/Fiber";
 import { MediaDevices } from "../../effect/client/MediaDevices";
 import * as Exit from "effect/Exit";
@@ -60,7 +61,7 @@ it("publishes the latest caller-owned track after a delayed replacement or recon
             const scope = yield* Scope.make();
             const source = yield* Queue.unbounded<MediaStreamTrack>();
             const push = yield* rt
-              .push(Stream.fromQueue(source))
+              .push(fakeStream(Stream.fromQueue(source)))
               .pipe(Scope.provide(scope));
             const original = new FakeMediaStreamTrack("video", "original"),
               pending = new FakeMediaStreamTrack("video", "pending");

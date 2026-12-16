@@ -1,6 +1,7 @@
 // The page of the live tests (checkpoint A). It runs the Effect API of
 // effect-cloudflare-webrtc against a real Realtime SFU app, through the server of
 // `run.ts`. The runner calls the functions of `window.live`.
+import { fakeStream } from "../src/tests/fakes/broadcast";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -166,7 +167,7 @@ const live: LiveApi = {
         const scope = yield* Scope.make();
         publishScopes.set(trackName, scope);
         const pushed = yield* realtime
-          .push(Stream.make(canvasTrack()), { trackName })
+          .push(fakeStream(Stream.make(canvasTrack())), { trackName })
           .pipe(Scope.provide(scope));
         pushes.set(trackName, pushed);
         yield* pushed.state.changes.pipe(

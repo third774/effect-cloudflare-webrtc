@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fakeBroadcast } from "../fakes/broadcast";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { createElement, StrictMode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -50,7 +51,7 @@ describe("React hooks", () => {
 
   it("REACT-02 REACT-03 usePushedTrack pushes while the component is mounted, and follows the source and the encodings", async () => {
     const { sfu, peerConnections, realtime } = client();
-    const track = new FakeMediaStreamTrack("audio");
+    const track = fakeBroadcast(new FakeMediaStreamTrack("audio"));
     const { result, rerender, unmount } = renderHook(
       ({ source, maxBitrate }) =>
         usePushedTrack(realtime, source, {
@@ -68,7 +69,7 @@ describe("React hooks", () => {
     expect(sender.getParameters().encodings).toEqual([{ maxBitrate: 1000 }]);
 
     const next = new FakeMediaStreamTrack("audio");
-    rerender({ source: next, maxBitrate: 500 });
+    rerender({ source: fakeBroadcast(next), maxBitrate: 500 });
     await settle(() => sender.track === next);
     await settle(() => sender.getParameters().encodings[0]?.maxBitrate === 500);
     expect(sfu.requestsTo("/tracks/new")).toHaveLength(1);
@@ -79,7 +80,7 @@ describe("React hooks", () => {
 
   it("BUG-40 usePushedTrack sends a new value after a failed call", async () => {
     const { peerConnections, realtime } = client();
-    const track = new FakeMediaStreamTrack("audio");
+    const track = fakeBroadcast(new FakeMediaStreamTrack("audio"));
     const { result, rerender } = renderHook(
       ({ maxBitrate }) =>
         usePushedTrack(realtime, track, { sendEncodings: [{ maxBitrate }] }),
@@ -98,7 +99,7 @@ describe("React hooks", () => {
 
   it("BUG-40 usePushedTrack keeps the value before a failed call as applied", async () => {
     const { peerConnections, realtime } = client();
-    const track = new FakeMediaStreamTrack("audio");
+    const track = fakeBroadcast(new FakeMediaStreamTrack("audio"));
     const { result, rerender } = renderHook(
       ({ maxBitrate }) =>
         usePushedTrack(realtime, track, { sendEncodings: [{ maxBitrate }] }),
@@ -180,12 +181,12 @@ describe("React hooks", () => {
 
   it("BUG-42 React Strict Mode on an open session sends one track", async () => {
     const { sfu, realtime } = client();
-    const first = new FakeMediaStreamTrack("audio");
+    const first = fakeBroadcast(new FakeMediaStreamTrack("audio"));
     const opened = renderHook(() => usePushedTrack(realtime, first));
     await settle(() => opened.result.current.metadata);
     expect(sfu.requestsTo("/tracks/new")).toHaveLength(1);
 
-    const second = new FakeMediaStreamTrack("audio");
+    const second = fakeBroadcast(new FakeMediaStreamTrack("audio"));
     function Publisher() {
       usePushedTrack(realtime, second);
       return null;
@@ -202,7 +203,7 @@ describe("React hooks", () => {
 
   it("Q-04 React Strict Mode causes one negotiation and no close", async () => {
     const { sfu, realtime } = client();
-    const track = new FakeMediaStreamTrack("audio");
+    const track = fakeBroadcast(new FakeMediaStreamTrack("audio"));
     const states: string[] = [];
     function Publisher() {
       const { state } = usePushedTrack(realtime, track);

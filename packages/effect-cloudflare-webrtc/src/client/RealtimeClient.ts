@@ -10,6 +10,8 @@ import * as Stream from "effect/Stream";
 import { RealtimeClient as Core } from "../effect/client/RealtimeClient";
 import { forward, runtimeServices, settle, streamOf } from "./internal";
 import { isReadable, Store } from "./Readable";
+import { broadcastOutput, requireBroadcast } from "../internal/Broadcast";
+import type { BroadcastTrack } from "./sources";
 
 import type { RealtimeConfig } from "../effect/client/Config";
 import type { LogEntry, LogLevel } from "./logging";
@@ -93,11 +95,11 @@ export interface PulledTrack {
 export interface RealtimeClient {
   readonly sessionState: Readable<SessionState>;
   /**
-   * Publishes a track until `close()`. With a `Readable`, each new track
+   * Publishes a source's broadcastTrack until `close()`. Each new track
    * replaces the track before it, with no new negotiation.
    */
   push(
-    source: MediaStreamTrack | Readable<MediaStreamTrack | undefined>,
+    source: BroadcastTrack,
     options?: { sendEncodings?: RTCRtpEncodingParameters[]; trackName?: string }
   ): PushedTrack;
   /**
@@ -275,6 +277,7 @@ export function createRealtimeFromLayer(
     sessionState: session,
 
     push: (source, pushOptions = {}) => {
+      requireBroadcast(source);
       const trackName = pushOptions.trackName ?? crypto.randomUUID();
       const state = new Store<PushState>({ _tag: "WaitingForTrack" });
       const metadata = new Store<TrackMetadata | undefined>(undefined);
@@ -286,7 +289,7 @@ export function createRealtimeFromLayer(
         (service, scope) =>
           Effect.gen(function* () {
             const pushed = yield* service.push<unknown>(
-              isReadable(source) ? streamOf(source) : Stream.make(source),
+              broadcastOutput(streamOf(source)),
               { sendEncodings: pushOptions.sendEncodings, trackName }
             );
             yield* pushed.state.changes.pipe(

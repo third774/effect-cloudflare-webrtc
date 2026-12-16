@@ -5,6 +5,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { TransformFailed } from "./Errors";
+import { broadcastOutput, type Broadcast } from "../../internal/Broadcast";
 import { identical } from "./internal/identical";
 import { withMicrotaskScheduler } from "./internal/scheduler";
 
@@ -19,13 +20,17 @@ export type TrackTransform = (
   track: MediaStreamTrack
 ) => Effect.Effect<MediaStreamTrack, unknown, Scope.Scope>;
 
+export type BroadcastTrack<E = never, R = never> = Broadcast<
+  Stream.Stream<MediaStreamTrack, E, R>
+>;
+
 export interface TrackSource<E = never> {
   /**
    * The track to push. It is the content track while the source is enabled
    * and the broadcast is started. In all other conditions it is the fallback
    * track. It does not fail. All consumers share one content source.
    */
-  readonly broadcastTrack: Stream.Stream<MediaStreamTrack>;
+  readonly broadcastTrack: BroadcastTrack;
   /**
    * The content track while the source is enabled, also when the broadcast
    * is stopped. The fallback track while the source is disabled.
@@ -61,6 +66,10 @@ export interface TrackSourceOptions<E, R> {
   readonly explicit?: {
     readonly ready: Effect.Effect<void>;
     readonly failed: (error: E | TransformFailed) => Effect.Effect<void>;
+    /** Disable capture when a stop or monitor removal leaves no local demand. */
+    readonly onIdle?: Effect.Effect<void>;
+    /** Prepare capture for a new preview after an automatic release. */
+    readonly resumePreview?: Effect.Effect<boolean>;
   };
   /** The source of the content. It is run only while it is necessary. */
   readonly contentTrack: Stream.Stream<MediaStreamTrack, E, R>;
@@ -169,7 +178,27 @@ export const makeTrackSource = <E, R>(
     });
 
     const enable = updateSource((_, current) => [true, current]);
-    const stopBroadcasting = update((current) => ({
+    // Check demand in the same state update as the stop or unsubscribe.
+    // An explicit acquire can still open the device before the first preview.
+    const updateDemand = (change: (model: Model) => Model) => {
+      const onIdle = options.explicit?.onIdle;
+      if (!onIdle) return update(change);
+      return SubscriptionRef.updateEffect(state, (source) => {
+        const track = change(trackOf(source));
+        const tracks = source.tracks.map((item, i) =>
+          i === index ? track : item
+        );
+        if (
+          source.enabled &&
+          !track.shouldBroadcast &&
+          track.monitorConsumers === 0
+        ) {
+          return Effect.as(onIdle, { enabled: false, tracks });
+        }
+        return Effect.succeed({ enabled: source.enabled, tracks });
+      });
+    };
+    const stopBroadcasting = updateDemand((current) => ({
       ...current,
       shouldBroadcast: false
     }));
@@ -273,6 +302,20 @@ export const makeTrackSource = <E, R>(
     yield* runWhile(contentWanted, runContent);
     yield* runWhile(fallbackWanted, runFallback);
 
+    const subscribeMonitor = SubscriptionRef.updateEffect(state, (source) => {
+      const current = trackOf(source);
+      const tracks = source.tracks.map((item, i) =>
+        i === index
+          ? { ...item, monitorConsumers: item.monitorConsumers + 1 }
+          : item
+      );
+      const resume = options.explicit?.resumePreview;
+      if (!source.enabled && current.monitorConsumers === 0 && resume) {
+        return Effect.map(resume, (enabled) => ({ enabled, tracks }));
+      }
+      return Effect.succeed({ enabled: source.enabled, tracks });
+    });
+
     const output = (
       consumers: "broadcastConsumers" | "monitorConsumers",
       select: (
@@ -282,15 +325,22 @@ export const makeTrackSource = <E, R>(
     ): Stream.Stream<MediaStreamTrack> =>
       Stream.unwrap(
         Effect.acquireRelease(
-          update((current) => ({
-            ...current,
-            [consumers]: current[consumers] + 1
-          })),
+          consumers === "monitorConsumers"
+            ? subscribeMonitor
+            : update((current) => ({
+                ...current,
+                broadcastConsumers: current.broadcastConsumers + 1
+              })),
           () =>
-            update((current) => ({
-              ...current,
-              [consumers]: current[consumers] - 1
-            }))
+            consumers === "monitorConsumers"
+              ? updateDemand((current) => ({
+                  ...current,
+                  monitorConsumers: current.monitorConsumers - 1
+                }))
+              : update((current) => ({
+                  ...current,
+                  broadcastConsumers: current.broadcastConsumers - 1
+                }))
         ).pipe(
           Effect.as(
             derive(select).pipe(
@@ -303,8 +353,10 @@ export const makeTrackSource = <E, R>(
       );
 
     return {
-      broadcastTrack: output("broadcastConsumers", (isEnabled, current) =>
-        hasContent(isEnabled, current) ? current.content : current.fallback
+      broadcastTrack: broadcastOutput(
+        output("broadcastConsumers", (isEnabled, current) =>
+          hasContent(isEnabled, current) ? current.content : current.fallback
+        )
       ),
       localMonitorTrack: output("monitorConsumers", (isEnabled, current) =>
         isEnabled ? current.content : current.fallback

@@ -12,6 +12,8 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { sampleSession } from "./ConnectionStats";
+import { requireBroadcast } from "../../internal/Broadcast";
+import type { BroadcastTrack } from "./TrackSource";
 import { resolveConfig } from "./Config";
 import { DevicePreferences } from "./DevicePreferences";
 import { SenderError, SessionFailed } from "./Errors";
@@ -185,7 +187,7 @@ export class RealtimeClient extends Context.Service<
     readonly sessionState: Subscribable<SessionState>;
     /** Publishes a track while the scope is open. */
     readonly push: <E = never, R = never>(
-      source: Stream.Stream<MediaStreamTrack, E, R>,
+      source: BroadcastTrack<E, R>,
       options?: PushOptions
     ) => Effect.Effect<PushedTrack<E>, never, R | Scope.Scope>;
     /** Pulls a track while the scope is open. */
@@ -431,10 +433,11 @@ const make = (config?: RealtimeConfig) =>
       });
 
     const push = <E, R>(
-      source: Stream.Stream<MediaStreamTrack, E, R>,
+      source: BroadcastTrack<E, R>,
       options: PushOptions = {}
     ): Effect.Effect<PushedTrack<E>, never, R | Scope.Scope> =>
       Effect.gen(function* () {
+        requireBroadcast(source);
         yield* manager.use;
         const trackName = options.trackName ?? crypto.randomUUID();
         const state = yield* SubscriptionRef.make<PushState<E>>({
@@ -931,7 +934,7 @@ const make = (config?: RealtimeConfig) =>
  * The stream is not shared. Each run is one more push.
  */
 export const pushStream = <E = never, R = never>(
-  source: Stream.Stream<MediaStreamTrack, E, R>,
+  source: BroadcastTrack<E, R>,
   options?: PushOptions
 ): Stream.Stream<
   TrackMetadata,

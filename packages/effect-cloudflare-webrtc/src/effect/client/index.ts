@@ -43,7 +43,11 @@ export { resilientTrack, trackIsHealthy } from "./ResilientTrack";
 export type { ResilientTrackOptions } from "./ResilientTrack";
 export { blackVideoTrack, inaudibleAudioTrack } from "./FallbackTracks";
 export { TrackSource } from "./TrackSource";
-export type { TrackSourceOptions, TrackTransform } from "./TrackSource";
+export type {
+  BroadcastTrack,
+  TrackSourceOptions,
+  TrackTransform
+} from "./TrackSource";
 export { CameraSource, MediaSources, MicrophoneSource } from "./DeviceSource";
 export type { DeviceSource, DeviceSourceOptions } from "./DeviceSource";
 export { ScreenShareSource } from "./ScreenShareSource";
