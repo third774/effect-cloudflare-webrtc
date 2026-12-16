@@ -14,6 +14,23 @@ You can also skip rooms entirely. In a game with proximity voice chat,
 each player hears only nearby players. As players move, your app changes
 which microphone tracks each browser pulls.
 
+<table>
+  <tr>
+    <td width="50%">
+      <video controls preload="none" width="100%" poster="videos/workshop/SFU-preview.jpg" src="videos/workshop/Workshop-4-SFU.mp4">
+        <a href="videos/workshop/Workshop-4-SFU.mp4"><img src="videos/workshop/SFU-preview.jpg" alt="Watch how Alice sends one video stream to five viewers through the SFU"></a>
+      </video>
+      <a href="videos/workshop/Workshop-4-SFU.mp4"><strong>▶ How the Cloudflare Realtime SFU works</strong></a> · 1:34
+    </td>
+    <td width="50%">
+      <video controls preload="none" width="100%" poster="videos/workshop/Library-preview.jpg" src="videos/workshop/Workshop-4-Library.mp4">
+        <a href="videos/workshop/Workshop-4-Library.mp4"><img src="videos/workshop/Library-preview.jpg" alt="Watch how the library keeps Alice’s call running when she changes cameras"></a>
+      </video>
+      <a href="videos/workshop/Workshop-4-Library.mp4"><strong>▶ Push and pull with effect-cloudflare-webrtc</strong></a> · 4:25
+    </td>
+  </tr>
+</table>
+
 Suppose Alice shares her camera with Bob. To push or pull a track, each
 browser sends setup requests through your server.
 
@@ -315,6 +332,12 @@ For microphones and cameras, capture and broadcasting have separate controls.
   accept only a source's `broadcastTrack`, which follows the broadcast controls.
 - `broadcastTrack` and `localMonitorTrack` are active only while they have a
   subscriber. A push is a subscriber.
+
+**Breaking change for push inputs:** `push`, `pushStream` and `usePushedTrack`
+now require a source's `broadcastTrack`. For example, replace `client.push(track)`
+or `client.push(camera.localMonitorTrack)` with `client.push(camera.broadcastTrack)`.
+Use `camera.localMonitorTrack` only for local previews. This keeps live video
+out of the call when broadcasting is off.
 
 When migrating device controls, replace `enable()` with `await acquire()` and
 `disable()` with `await release()`. Remove the old `enabled` and `keepSourceAlive`
