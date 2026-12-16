@@ -1,5 +1,28 @@
 # effect-cloudflare-webrtc
 
+## 0.2.0
+
+### Minor Changes
+
+- c8640e4: **Breaking change:** `push`, `pushStream` and `usePushedTrack` now require a
+  source's `broadcastTrack`. Replace `client.push(track)` with
+  `client.push(camera.broadcastTrack)` for camera video. A raw `MediaStreamTrack`,
+  a local preview or an arbitrary stream is no longer a valid push input.
+  
+  Stopping the camera broadcast sends black video on the existing push.
+  Capture stops when broadcasting is off and no local previews remain.
+  After automatic release, opening a preview restarts local video if camera
+  permission is still granted. An explicit `release()` keeps the camera off.
+  Microphone mute keeps local audio available.
+- c8640e4: Subscribe to the SFU's `server-events` DataChannel with `client.onServerEvent`
+  or the Effect `realtime.serverEvents` stream. Listeners can start a session
+  without media. They receive the original message with `data` typed as `unknown`.
+  
+  **Breaking change for custom proxies:** allow `POST /sessions/:id/datachannels/establish`
+  and `PUT /sessions/:id/renegotiate`. Every session, including each replacement,
+  waits for the peer connection and the open channel before any push or pull.
+  This applies even when there are no listeners.
+
 ## 0.1.0
 
 ### Minor Changes
