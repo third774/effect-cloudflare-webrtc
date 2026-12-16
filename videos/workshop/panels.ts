@@ -50,7 +50,7 @@ export function devices() {
     preview: camera.localMonitorTrack,
     monitor: mic.localMonitorTrack,
     async shareCamera() { await camera.startBroadcasting(); },
-    async releaseCamera() { await camera.release(); },
+    stopCamera() { camera.stopBroadcasting(); },
     async resumeCamera() { await camera.startBroadcasting(); },
     // Publish mic.broadcastTrack separately for audio.
     mute() { mic.stopBroadcasting(); },

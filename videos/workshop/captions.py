@@ -6,31 +6,25 @@ INTRO_FRAMES=32
 OUTRO_FRAMES=27
 def library_recap_cue(marks):
  # The pause between "the media" and "The library" in scene 28.
- return marks[2]+44
+ return marks[2]+45
 
 # The first displayed line of a two-line caption. Keep the script as
 # the source of truth. A changed take can fall back to balanced wrapping.
 FIRST_LINES = (
- "What if Alice unplugs her webcam",
- "How many times does her app",
+ "Imagine you're building",
+ "It's a library that helps you build",
  "Her app decides",
  "this callback sends its details",
  "The video itself",
  "The subscription puts",
  "Your app decides",
- "Alice could join",
- "then request the camera",
- "By default,",
- "Start broadcasting to put her video",
- "When she unplugs it, the library",
- "Push accepts a single",
- "That's a value",
- "the library swaps tracks",
+ "By default, it sends black frames",
+ "The broadcast track is a value",
+ "the library replaces the track",
  "Alice's microphone",
  "so her app can warn her",
  "And there's no wait to reopen the mic",
- "For video, Alice's app",
- "Her browser keeps the push open",
+ "If nothing else is using it,",
  "The library's server helper adds",
  "The library applies",
  "Now Bob opens",
@@ -42,14 +36,18 @@ FIRST_LINES = (
  "The library gives",
  "The library publishes",
  "Bob's app updates the same value",
- "His existing pull delivers",
+ "His existing call to pull delivers",
  "The library handles negotiation,",
  "Alice sends her camera track once",
  "These faint lines show possible routes",
  "Follow the blue thread from Chicago",
  "Alice still sends",
  "That branching shape",
+ "But who decides",
+ "Your app decides who pushes tracks",
+ "The SFU takes care",
  "Five viewers.",
+ "Cloudflare handles the fan-out,",
 )
 def read(n):return json.load(open(n+'.json'))
 def stamp(n):
@@ -64,11 +62,10 @@ def wrap(t):
  if k is None:k=divide(t)
  return t[:k]+'\n'+t[k+1:]
 def split_take(scene,j,s,start,stop,base,marks):
- # Split the four long takes inside the actual pause. Offsets are
+ # Split long takes inside the actual pause. Offsets are
  # local to the spoken phrase, in 24 fps frames, including its lead.
- cut={(32,1):('published,',46),
-      (45,4):('takes over,',46),
-      (25,2):('automatically.',62)}.get((scene,j))
+ cut={(32,1):('published,',41),
+      (25,2):('automatically.',67)}.get((scene,j))
  if scene==28 and j==2:cut=('the media.',library_recap_cue(marks)-marks[2])
  if cut and cut[0]+' ' in s:
   k=s.index(cut[0]+' ')+len(cut[0])
@@ -84,22 +81,17 @@ def captions(film):
  if film=='Library':
   assert '|'.join(read('camera-settings')['narration'])==lines['17'],'Use python update_camera.py to apply changed camera narration'
  n=0;out=[];chapters=[';FFMETADATA1']
- titles={0:'How many pushes?',1:'Track metadata',32:'Send updates',33:'Receive updates',14:'Device access',15:'Webcam fallback',45:'Readable inputs',16:'Mute',17:'Release the camera',18:'Negotiation',20:'Batching',22:'The queue',24:'Recovery',27:'Cleanup',28:'Who does what?',60:'Five uploads?',4:'Five viewers',5:'Inside the SFU',7:'First subscriber',8:'Sharing a route',9:'Tokyo joins',11:'A second track',12:'Audio off, video on',61:'One upload, many viewers'}
+ titles={0:'Build a video calling app',1:'Push, pull and track metadata',32:'Send updates',33:'Receive updates',14:'Device access',15:'Webcam fallback and return',45:'Same sender, new track',16:'Mute',17:'Release the camera',18:'Negotiation',20:'Batching',22:'The queue',24:'Recovery',27:'Cleanup',28:'Who does what?',60:'Five uploads?',4:'Five viewers',5:'Inside the SFU',7:'First subscriber',8:'Sharing a route',9:'Tokyo joins',62:'Your app decides',11:'A second track',12:'Audio off, video on',61:'One upload, many viewers'}
  starts=[]
  for scene,(size,line) in zip(order,tim):
   if scene in titles:starts.append((n,titles[scene]))
   marks=cues[str(scene)];parts=line.split('|')
   assert marks[-1]==size and len(marks)==len(parts)+1
-  # Continuous cues avoid a one-frame flash of bare picture between
-  # phrases. Borrow a few silent frames for the fastest clauses.
+  # Continuous cues avoid a one-frame flash between phrases.
   bounds=[n+m for m in marks]
+  if scene==14:starts.append((bounds[8],'Preview and broadcast'))
   if scene==order[0]:bounds[0]+=INTRO_FRAMES
   if scene==order[-1]:bounds[-1]-=OUTRO_FRAMES
-  if scene==0:bounds[1]+=4
-  if scene==16:
-   bounds[4]-=3
-   bounds[6]+=5
-  if scene==22:bounds[2]+=4
   for j,s in enumerate(parts):
    for a,b,t in split_take(scene,j,s,bounds[j],bounds[j+1],n,marks):
     t=wrap(t)

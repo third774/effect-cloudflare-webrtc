@@ -33,7 +33,7 @@ export function devices() {
     preview: '''+PREVIEW+''',
     monitor: mic.localMonitorTrack,
     async shareCamera() { '''+SHARE+'''; },
-    async releaseCamera() { '''+settings['code']+'''; },
+    stopCamera() { '''+settings['code']+'''; },
     async resumeCamera() { '''+settings['resume_code']+'''; },
     // Publish mic.broadcastTrack separately for audio.
     mute() { mic.stopBroadcasting(); },

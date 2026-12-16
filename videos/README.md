@@ -33,14 +33,7 @@ python workshop.py Library proof
 python workshop.py SFU proof
 ```
 
-See [the production guide](workshop/README.md) for fonts, rendering and verification. The dry narration WAVs are included. Only new speech needs the model files. To fetch them from the release while in `videos/workshop`, run
-
-```sh
-base=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0
-curl -fL "$base/kokoro-v1.0.onnx" -o kokoro.onnx
-curl -fL "$base/voices-v1.0.bin" -o voices.bin
-shasum -a 256 -c models.sha256
-```
+See [the production guide](workshop/README.md) for fonts, rendering, verification and speech edits. Both films use Deepgram Aura-2’s English Thalia voice. The included narration WAVs and timing files let you rebuild the films offline.
 
 To exercise the TypeScript teaching examples against this checkout, use a Node version with TypeScript stripping and run from the repo root
 

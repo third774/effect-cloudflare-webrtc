@@ -1,5 +1,5 @@
 from PIL import Image,ImageFont,ImageDraw,ImageFilter
-import sys, json,math,subprocess,wave
+import sys, json,math,subprocess,wave,re
 from functools import lru_cache
 from math import sin,cos,pi
 film=sys.argv[1]; mode=sys.argv[2] if len(sys.argv)>2 else 'movie'
@@ -66,9 +66,10 @@ from code_stage import MEDIA, BOTH, DEVICES, MIC, CAMERA, PREVIEW, SHARE
 import sfu_cues as route
 import sfu_yarn
 import puppet_parts
-from device_cues import UNPLUG, OPEN_LOSS, recovery_marks, FLIGHT, device_marks, video_marks, screen_turn, batch_arrival
+from device_cues import opening_marks, recovery_marks, FLIGHT, device_marks, video_marks, screen_turn, batch_arrival
 from captions import INTRO_FRAMES, OUTRO_FRAMES, library_recap_cue
 cues=read(film+'-cues')
+if not sf:UNPLUG,OPEN_LOSS=opening_marks(cues['0'])
 camera_settings=read('camera-settings') if not sf else None
 for name,keys in [('props','laptop cog lever crate clock lock'), ('friends','v0 v1 v2 v3 v4 v5'), ('gestures','a6 a7 a8 b6 b7 b8')]:
  atlas=Image.open('assets/'+name+'.png').convert('RGBA')
@@ -324,7 +325,7 @@ def fan(i):
   who=1 if F<cue(1)+9 else 0 if F<cue(2) else 3
   wave_at=34
  else:
-  who=5 if end or F<78 else 0
+  who=5 if end or F<68 else 0
   if F>=launch:who=1 if F<show+20 else 5
   wave_at=launch
  puppet('a',195,581,264,who,bounce(cue(2) if intro else launch,13),wave_at)
@@ -334,7 +335,7 @@ def fan(i):
  flight=None
  if launch<=F<=receive:flight=(launch,receive)
  if i==4 and F<=route.BOB_ONLY[1]:flight=route.BOB_ONLY[:2]
- if end and cue(2)+8<=F<=cue(2)+40:flight=(cue(2)+8,cue(2)+40)
+ if end and cue(2)+16<=F<=cue(2)+48:flight=(cue(2)+16,cue(2)+48)
  thread(left,flight=flight,width=23)
  # Keep the longer two threads in the clear gaps between three rows.
  seats=[(268,987,781,356,-10),(365,1334,801,391,-12),(463,1008,818,445,0),
@@ -370,8 +371,8 @@ def fan(i):
   if j==0:
    # Bob waves back after he sees Alice. He looks down when the
    # other seats fill, then turns back to the arriving sample.
-   wave=intro and 48<=F<90 or i==4 and route.BOB_ONLY[-1]<=F<88 or F>=show
-   bob=1 if wave else 3 if intro and F>=90 else 4 if i==4 and F<60 else 0
+   wave=intro and 48<=F<66 or i==4 and route.BOB_ONLY[-1]<=F<76 or F>=show
+   bob=1 if wave else 3 if intro and F>=66 else 4 if i==4 and F<54 else 0
    puppet('b',x+129,y+71,136,bob,bounce(hit,14),hit+4)
    label(x+251,y,'Bob',36)
   else:
@@ -382,22 +383,22 @@ def fan(i):
  machine('sfu',701,581,323)
  lamps(701,581,323,receive)
  if i==4:lamps(701,581,323,route.BOB_ONLY[1])
- if end:lamps(701,581,323,cue(2)+40)
+ if end:lamps(701,581,323,cue(2)+48)
  machine('push',392,591,194)
  copies=end and cue(1)<=F<cue(2)
- upload=i==4 and F<route.FAN_ON[1]+18 or end and (30<=F<cue(1) or F>=cue(2))
+ upload=i==4 and F<route.FAN_ON[1]+18 or end and (36<=F<cue(1) or F>=cue(2))
  counter(263,706,'?' if intro else 1,'uploads' if intro else 'upload',upload or intro and F>=cue(2)+52)
- counter(701,706,count,'copies' if end and F>=cue(1) else 'watching',copies or end and F<30)
+ counter(701,706,count,'copies' if end and F>=cue(1) else 'watching',copies or end and F<36)
 def inside(cut):
  if cut:
   put('cutaway',800,769,649)
-  burst(1119,274,(F-53)/23,73)
+  burst(1119,274,(F-75)/23,73)
  else:
   machine('sfu',800,753,597)
   burst(800,180,(F-25)/18,82)
  # The actors react to the opening lid independently of the iris.
- puppet('a',289,745,341,5 if F<52 else 3 if F<79 else 1,bounce(52,38),80)
- puppet('b',1327,743,310,4 if F<58 else 3 if F<68 else 5,bounce(58,37))
+ puppet('a',289,745,341,5 if F<74 else 3 if F<94 else 1,bounce(74,38),94)
+ puppet('b',1327,743,310,4 if F<80 else 3 if F<90 else 5,bounce(80,37))
 @lru_cache(48)
 def speaker_sprite(live,pulse,side,h):
  # A little walnut radio with a brass dial and four slotted screws.
@@ -483,6 +484,45 @@ def guide(a,b,q,color):
  for j in range(1,1+round(n*q)):
   dot(lerp(a[0],b[0],j/n),lerp(a[1],b[1],j/n),3.6,color)
 
+def app_panel():
+  reveal,push,bob,friends,launch,receive,split,show=route.panel_marks(cue(1),cue(2),cue(3))
+  # Keep the live map behind the board. Both sides of the iris show
+  # Alice's video only; the gold swatch stops at Bob's closed switch.
+  q=min((F-reveal+4)/18,(cue(4)-F-2)/16)
+  if q<1:
+    net(10)
+    if q<=0:return
+    outside=im.copy()
+  im.paste(studio)
+  board(800,402,1520,554)
+  for x,title,at in [(328,'Push a track',push),(1272,'Pull Alice’s video',bob)]:
+    text(x,202,title,44,gold if at-18<=F<at+16 else cream)
+    rect(x,251,412,4,2,'#b58b51')
+  def slider(x,y,at):
+    toggle(x,y,1-start(at-8,at) if at else 1)
+    led(x,y+54,11,at and F>=at)
+    if at:burst(x+26,y,(F-at)/14,73,gold)
+  def wire(path,at,a,b):
+    thread(path,start(at,at+12),(a,b) if a<=F<=b else None,width=24)
+  wire(((530,353),(740,409),28),push,launch,receive)
+  for y,at in [(353,bob),(539,friends)]:
+    wire(((865,410),(1100,y),-24 if at==bob else 25),at,split,show)
+    slider(1100,y,at)
+  machine('sfu',800,559,323)
+  lamps(800,559,323,receive)
+  for y,title,at in [(353,'Alice’s video',push),(539,'Bob’s audio',None)]:
+    label(346,y-25,title,36,cream)
+    thread(((281,y+29),(411,y+29),5),audio=not at,moving=False,width=19)
+    slider(530,y,at)
+  puppet('a',148,419,132,int(F>=launch),bounce(push,12),launch)
+  puppet('b',148,605,132,0)
+  puppet('b',1264,426,146,int(F>=show),bounce(show,12),show)
+  label(1400,353,'Bob',40,cream)
+  for j in range(4):
+    puppet('v',1225+j*80,583,98,j,bounce(show+2*j,12))
+  label(1345,616,'Four friends',33,cream)
+  if q<1:im.paste(iris(outside,im,800,515,q))
+
 def net(i):
  if i==12 and F<route.WIDE:return listener()
  # Each yarn ends at a physical port. The microphone and speaker sit
@@ -512,13 +552,13 @@ def net(i):
   # Grow the dotted mesh outward from Chicago. Each new branch
   # starts at an existing junction instead of appearing in midair.
   north=(639,158);mid=(675,353)
-  guides=[(C,L,0,34),(C,J,5,39),(C,north,8,29),(C,mid,11,27),
-          (north,L,29,52),(mid,L,27,51),(mid,north,30,48),
-          (mid,J,32,62),(L,J,45,72)]
+  guides=[(C,L,0,28),(C,J,4,31),(C,north,6,23),(C,mid,8,22),
+          (north,L,23,41),(mid,L,22,40),(mid,north,24,38),
+          (mid,J,26,48),(L,J,35,56)]
   ink='#a57855' if i==6 else '#dcb68f'
   for a,b,left,right in guides:
    guide(a,b,start(cue(1)+left,cue(1)+right) if i==6 else 1,ink)
-  for (x,y),z in [(north,29),(mid,27)]:
+  for (x,y),z in [(north,23),(mid,22)]:
    if i==7 or F>=cue(1)+z:
     dot(x,y,10,ink);dot(x,y,5,cream)
  put('chi',413,361,222)
@@ -529,7 +569,7 @@ def net(i):
  # destination. The first crossing and the Tokyo join are shown alone.
  first=route.FIRST
  one,three,out,arrive=route.CROSS
- tree=route.TREE if i==10 else None
+ tree=route.TREE if I==10 else None
  incoming=across=over=onward=None
  if i==7:
   incoming=during(*first[:2]);across=during(*first[1:3]);onward=during(*first[2:])
@@ -591,9 +631,9 @@ def net(i):
  wave=first[0] if i==7 else one-12 if i==8 else tree[0] if tree else None
  shown=first[-1] if i==7 else arrive if i==8 else tree[-1] if tree else None
  who=1 if wave is not None and F>=wave else 0
- if i==6 and 6<=F<36:who=1
- if i==11:who=1 if F<16 or F>=west_marks[-1] else 0
- if i==9 and F>=route.JOIN[-1][1]+4:who=5 if F<128 else 0
+ if i==6 and 6<=F<34 or I==62:who=1
+ if i==11:who=1 if F<12 or F>=west_marks[-1] else 0
+ if i==9 and F>=route.JOIN[-1][1]+4:who=5 if F<120 else 0
  if i==12:who=1 if F<104 or F>=116 else 0
  greeting={6:8,11:west_marks[-1],12:116}.get(i,wave)
  puppet('a',98,481,172,who,bounce(greeting if greeting is not None else -20,10),greeting)
@@ -604,7 +644,7 @@ def net(i):
   machine('sfu',x,b+61,159)
   # Keep the London sign above the vertical audio trunk.
   lx=x+21 if p==L else x
-  announced=i==6 and (p==C and 10<=F<38 or p==L and 42<=F<70)
+  announced=i==6 and (p==C and 10<=F<36 or p==L and 38<=F<58)
   rect(lx,y,174,49,18,navy if announced else '#fff4db')
   label(lx,y,name,35,cream if announced else navy)
   if i==12 and p==J:lamps(x,b+61,159,route.STILL_LIVE[0]-6)
@@ -638,15 +678,15 @@ def net(i):
   if received and i!=7:jump=bounce(hit,10)
   if j==0:
    singing=i==12 or i==11 and F>=route.MIC_ON
-   greeting=i==6 and 36<=F<67 or received
+   greeting=i==6 and 34<=F<55 or received
    if i==7:jump+=bounce(route.SUBSCRIBE,10)
    if singing:jump+=bounce(route.MIC_ON if i==11 else -20,9)
    bob=8 if singing else 1 if greeting else 4 if i==7 and F>=route.SUBSCRIBE else 0
-   puppet('b',1343,222,125,bob,jump,36 if i==6 else lit if i==7 else hit)
+   puppet('b',1343,222,125,bob,jump,34 if i==6 else lit if i==7 else hit)
    label(1505,166,'Bob',38)
    if i>=11:
-    z=0 if i==12 else drop((F-16)/12,45)
-    if i==12 or F>=16:put('mic',1147,254,round(68-1.18*abs(z)),shadow=False)
+    z=0 if i==12 else drop((F-12)/12,45)
+    if i==12 or F>=12:put('mic',1147,254,round(68-1.18*abs(z)),shadow=False)
   else:puppet('v',x+(111 if j%2 else 119),y+62,116,j-1,jump,hit if received else lit)
   if j==3 and (i==12 or i==11 and F>=down[1]):
    # A waiting speaker has no sound waves. Reserve the red cross
@@ -685,14 +725,17 @@ def render(i,f,n,offset):
   if f<n-2:heading('A network inside one SFU')
  elif i==6 and f<2:return im
  elif i==12 and f<route.WIDE:heading('One viewer’s subscriptions')
+ elif i==62:
+  title='Who decides?' if f<cue(1) else 'Your app decides' if f<cue(3) else 'The SFU delivers'
+  text(800,55,title,54)
  else:text(800,49,{6:'Where does the track travel?',7:'Chicago to London',8:'Three viewers share one crossing',9:'A second branch reaches Tokyo',10:'Each track has its own tree',11:'Bob publishes his microphone',12:'Alice still hears Bob'}[i],50)
  return im
 
 def transition(i,f,n,offset):
- if i==5 and 42<f<62:
+ if i==5 and 64<f<84:
   before=paint(i,f,n,offset,False)
   after=paint(i,f,n,offset,True)
-  return iris(before,after,800,514,(f-42)/20,local=True)
+  return iris(before,after,800,514,(f-64)/20,local=True)
  if i==5 and f>n-12:
   next_frame=paint(6,0,cues['6'][-1],offset+n)
   return iris(paint(i,f,n,offset),next_frame,800,438,(f-n+12)/24)
@@ -710,7 +753,7 @@ def begin(i,f,n,offset):
  global im,d,T,F,I,U,lift
  I=i;F=f;U=f/n;T=(offset+f)/24
  lift=0
- im=(bg if 6<=i<=12 else studio).copy();d=ImageDraw.Draw(im)
+ im=(bg if 6<=i<=12 or i==62 else studio).copy();d=ImageDraw.Draw(im)
 
 def paint(i,f,n,offset,cut=None):
  global im,d,lift
@@ -719,7 +762,7 @@ def paint(i,f,n,offset,cut=None):
  # Move the set in whole pixels without resampling the type or moving
  # the background. Posters and the network map use their own framing.
  if not sf or i in (60,4,61):
-  if i in (22,27,32,33,55) or i==23 and f<18:lift=32
+  if i in (22,27,32,33,55) or i==23 and f<24:lift=32
   elif i!=28:lift=56
  if lift:
   canvas=Image.new('RGB',(1600,900+lift))
@@ -727,7 +770,8 @@ def paint(i,f,n,offset,cut=None):
   im=canvas
   d=ImageDraw.Draw(im)
  if i in (60,4,61):fan(i)
- elif i==5:inside(f>=52 if cut is None else cut)
+ elif i==5:inside(f>=74 if cut is None else cut)
+ elif i==62:app_panel()
  elif 6<=i<=12:net(i)
  else:library(i,U)
  if lift:
@@ -740,7 +784,7 @@ def run():
   shots=[(i,.65) for i in order] if mode=='proof' else [(int(pair.split(':')[0]),float(pair.split(':')[1])) for pair in sys.argv[3:]]
   if sf and mode=='proof':
    # Include both halves of the unsubscribe and expose the flying copies.
-   samples={4:(.84,),8:(.79,),9:(.78,),11:(.94,),12:(.35,.60),61:(.38,)}
+   samples={4:(.81,),8:(.81,),9:(.78,),62:(.86,),11:(.94,),12:(.32,.62),61:(.38,)}
    shots=[(i,t) for i in order for t in samples.get(i,(.65,))]
   out=Image.new('RGB',(1440,270*((len(shots)+2)//3)),'#ffdeae')
   for j,(i,u) in enumerate(shots):
@@ -780,7 +824,7 @@ def address_stub(session,x,y,w,highlight=False):
   rect(sx,y,33,38,6,green)
   text(sx,y,session,28,cream,1)
 def gantry(i):
- q=start(54,102) if i==2 else start(2,58) if i==26 else 1
+ q=start(60,106) if i==2 else start(2,46) if i==26 else 1
  x=lerp(468,1122,q)
  y=190+3*sin(6*q*pi)
  rect(800,106,952,66,23,'#81391f')
@@ -790,7 +834,7 @@ def gantry(i):
  session='B' if i==26 else 'A'
  # The ticket slides under the frame into Bob's browser. Its short
  # address stays above the pull, even after the media starts flowing.
- delivery=start(11,29) if i==3 else start(66,84) if i==26 else 0
+ delivery=start(11,29) if i==3 else start(52,66) if i==26 else 0
  if delivery<1:
   d.line((x,122,x,lerp(y,129,delivery)),navy,5)
   dot(x,129,16,navy);dot(x,129,11,gold);dot(x,129,5,red)
@@ -857,7 +901,7 @@ def unplug():
  machine('push',1256,586,306)
  pill(919,334,'Webcam unplugged' if out else 'USB webcam',red if out else green,315,29)
  burst(1130,489,(F-UNPLUG-1)/21,82)
- device_code(PUSH_LINE)
+ device_code('What if Alice changes cameras?')
 def recovery_clock(lost,grace,attempts):
  # A red hand and seven brass lamps count out the compressed grace
  # period. Clear the lamps before the first fresh attempt.
@@ -880,13 +924,18 @@ def recovery_clock(lost,grace,attempts):
 
 def room(i,u):
  if i==0:
-  heading('How many calls to push?', 'effect-cloudflare-webrtc',59)
-  if F<cue(1)-5:return unplug()
+  if cue(3)<=F<cue(4):
+   heading('A change of camera','Alice’s browser',59)
+   return unplug()
+  heading('Build a video calling app' if F<cue(1) else
+          'Alice shares her camera with Bob' if F<cue(4) else
+          'How do you keep the video playing?' if F<cue(6) else
+          'effect-cloudflare-webrtc', 'Cloudflare Realtime' if F>=cue(6) else '',56)
  if i==24:heading('Alice’s WebRTC connection drops','One call to push')
  lost,grace,attempts=recovery_marks(cues["24"])
  if i==0:lost=OPEN_LOSS
- problem=i in (0,24) and F>=lost
- show=(i in (0,24) and not problem) or i==26 and F>=87 or i==3 and F>=29
+ problem=i in (0,24) and F>=lost and (i!=0 or F<cue(6))
+ show=(i in (0,24) and not problem) or i==26 and F>=68 or i==3 and F>=29
  stage(312,667,573,418,'Alice’s browser')
  stage(1288,667,573,418,'Bob’s browser')
  if i in (3,26):
@@ -912,9 +961,9 @@ def room(i,u):
  if i in (0,24):
   poseA=3 if problem else 1
   if i==24 and F>=lost+30:poseA=8 if F<cue(2)+30 else 5
- elif i==2:poseA=4 if F<54 else 5
+ elif i==2:poseA=4 if F<60 else 5
  else:poseA=1 if F>=flight[0] else 5
- wave_at=flight[0] if i in (3,26) else 6
+ wave_at=flight[0] if i in (3,26) else (cue(6) if F>=cue(6) else cue(1)) if i==0 else 6
  puppet('a',252,611,252,poseA,bounce(lost,20) if problem else 0,wave_at)
  if i in (0,24,26):laptop(118,617,139,poseA,wave_at)
  else:cam(104,617,140)
@@ -923,13 +972,13 @@ def room(i,u):
  if i in (3,26):lamps(800,635,236,flight[1])
  # Alice's session can fail while Bob's app still holds her old
  # address. Only the WebSocket update changes his writable.
- if i==24 or i==26 and F<78:
+ if i==24 or i==26 and F<60:
   # Slide the old address out of the same narrow slot that B enters.
   # Clip at the slot edge so no bits of type peek out behind the gears.
   if i==26:
    edge=(1028,410,1216,486)
    below=im.crop(edge)
-  address_stub('A',1122,373+(72*start(62,78) if i==26 else 0),176)
+  address_stub('A',1122,373+(72*start(50,60) if i==26 else 0),176)
   if i==26:im.paste(below,edge)
  machine('pull',1106,618,200,show)
  hit=flight[-1] if i in (3,26) else -40
@@ -943,9 +992,9 @@ def room(i,u):
   pill(459,358,('Reconnecting' if F>=cue(2) else 'ICE disconnected') if problem else 'Published',red if problem else green,247,26)
   recovery_clock(lost,grace,attempts)
  elif i==0:
-  if F>=cue(2):
-   burst(480,522,(F-cue(2)-8)/24,116)
-  device_code(PUSH_LINE,focus='client.push' if F>=cue(2) else None)
+  if F>=cue(6):burst(800,406,(F-cue(6))/24,116,green)
+  device_code('Camera changes   •   Reconnection' if F>=cue(6) else
+              'Bob’s video stops' if problem else 'Alice   →   Cloudflare   →   Bob')
   return
  else:gantry(i)
  if i==2:device_code('published.metadata   →   your app   →   Bob')
@@ -959,7 +1008,7 @@ def room(i,u):
  else:
   # The existing message handler runs first. The video changes only
   # after the pull sees the new address and delivers a fresh track.
-  if F<flight[1]:device_code(RECEIVE[1][2].strip(),focus='remoteCamera' if F>=62 else None)
+  if F<flight[1]:device_code(RECEIVE[1][2].strip(),focus='remoteCamera' if F>=50 else None)
   else:device_code('video.srcObject = track ? new MediaStream([track]) : null;',focus='track' if ready else None)
 def publication_ticket(x,y,w,session,highlight=None):
  # Include the complete payload here, abbreviating the address only
@@ -975,14 +1024,25 @@ def publication_ticket(x,y,w,session,highlight=None):
   text(x+w*.234,cy,value,size,cream if marked else navy,1)
 def publish(i):
  again=i==25
- heading(('A new input' if F<49 else 'A new session') if again else 'Once for this track.', 'Alice’s browser')
- who=4 if F>143 else 5 if F>=58 else 0 if again else 1
+ if not again and F<cue(1):
+  heading('Push and pull','Two operations')
+  stage(396,654,690,487,'Alice sends')
+  stage(1204,654,690,487,'Bob receives')
+  puppet('a',229,596,282,1,wave_at=6)
+  machine('push',528,595,301)
+  machine('pull',1072,595,301)
+  puppet('b',1371,596,282,1,wave_at=cue(1)-20)
+  device_code('client.push()     →     client.pull()')
+  return
+ heading(('A new input' if F<cue(1) else 'A new session') if again else 'Push publishes a track', 'Alice’s browser')
+ arrival=178 if again else cue(2)+18
+ who=4 if F>arrival else 5 if F>=cue(1) else 0 if again else 1
  puppet('a',335,655,434,who,bounce(0,23) if not again else 0,4)
  if again:laptop(168,663,195,who)
  else:cam(162,660,221)
- q=start(cue(2),146) if again else start(94,139)
+ q=start(cue(2) if again else cue(2)-22,arrival)
  if not again and F>=cue(1):text(1214,219,'published.metadata.get()',35,navy,1)
- if not again and cue(1)<=F<94:
+ if not again and cue(1)<=F<cue(2)-22:
   board(1214,412,465,158)
   text(1214,412,'undefined',41,cream,1)
   pill(1214,603,'Waiting to publish',navy,345,30)
@@ -990,19 +1050,19 @@ def publish(i):
  if q>0:
   # Hold cam through "same track name", then land on B at the pause
   # before "new session ID". The first publication stays unmarked.
-  focus=('trackName' if F<196 else 'sessionId') if again and F>=164 else None
+  focus=('trackName' if F<224 else 'sessionId') if again and F>=190 else None
   publication_ticket(733+481*q,500-87*q-77*sin(pi*q),round(190+328*q),'B' if again else 'A',focus)
-  burst(1482,287,(F-(146 if again else 139))/18,43,green)
- machine('push',733,635,432,not again or not 49<=F<cue(2))
+  burst(1482,287,(F-arrival)/18,43,green)
+ machine('push',733,635,432,not again or not cue(1)<=F<cue(2))
  if q==1 or again:
   if again:
    caption='Previous address' if F<cue(2) else 'Publishing again' if q<1 else 'published.metadata.get()'
    text(1214,219,caption,35,navy,1)
   detail='Example IDs'
-  if again and q==1:detail='Same track name' if F<196 else 'New session ID'
+  if again and q==1:detail='Same track name' if F<224 else 'New session ID'
   pill(1214,603,detail,green if again and q==1 else navy,312,30)
  if again:
-  device_code('Same push   •   Session A → Session B' if F>=cue(2) else 'One push   •   USB webcam → laptop camera' if F<49 else 'published.metadata.get()   // undefined')
+  device_code('Same push   •   Session A → Session B' if F>=cue(2) else 'One push   •   USB webcam → laptop camera' if F<cue(1) else 'published.metadata.get()   // undefined')
  else:device_code(PUSH_LINE,focus='client.push' if F<cue(2) else 'published')
 @lru_cache(None)
 def knob(size):
@@ -1108,23 +1168,22 @@ def switches(i):
   opts=camera_settings
   code=('client.push(camera.broadcastTrack)' if F<marks['release'] else
         opts['code'] if F<marks['resume'] else opts['resume_code'])
-  closeup=cue(1)-8<=F<cue(2)+8
+  closeup=cue(2)-8<=F<cue(4)
   heading('Nothing else is using the camera' if closeup else
-          'Alice’s browser sends black frames' if cue(2)<=F<marks['resume'] else
+          'Alice’s browser sends black frames' if cue(4)<=F<marks['resume'] else
           'The library reacquires the camera' if F>=marks['resume'] else
           'Release the camera, keep the push open')
  off=stop<=F<restart
  heard=not (stop+FLIGHT<=F<restart+FLIGHT)
- who=6 if mic else 1 if F>=restart or F<28 else 5 if F<stop else 0
+ who=6 if mic else 1 if F>=restart or F<24 else 5 if F<stop else 0
  if not mic and closeup:
-  # Match cut to the laptop selected at the unplug. Its screen and
-  # indicator go out together when the last consumer lets go.
+  # The USB webcam is back. Show the same indicator in both shots.
   puppet('a',357,644,398,who,bounce(stop,19))
-  laptop(913,653,488,None if off else who)
-  pill(1323,223,'Light off' if off else 'Light on',navy if off else green,214,34)
-  d.line((946,204,1117,204,1173,223,1200,223),navy,5)
-  dot(946,204,6,navy)
-  burst(913,204,(F-stop)/18,79,red)
+  cam(913,653,488,not off)
+  camera_lamp(859,322,not off)
+  pill(1323,194,'Light off' if off else 'Light on',navy if off else green,214,34)
+  d.line((859,289,859,194,1200,194),navy,5)
+  burst(859,322,(F-stop)/18,79,red)
   device_code(code)
   return
  stage(345,664,646,540,'Alice’s browser')
@@ -1152,13 +1211,13 @@ def switches(i):
   burst(1217,256,(F-hello)/16,55,green)
  else:
   if not off:cable((310,463),(310,551),0,w=14)
-  laptop(319,502,164,None if off else who,restart)
+  cam(319,502,164,not off)
   puppet('a',144,504,182,who,bounce(restart,15),restart)
   pill(487,273,'Light off' if off else 'Light on',navy if off else green,196,29)
-  d.line((319,338,355,273,376,273),navy,4)
-  burst(319,351,(F-restart)/16,61,green)
+  d.line((301,378,355,273,376,273),navy,4)
+  burst(301,391,(F-restart)/16,61,green)
   cable((1088,514),(1222,500),11,w=14,run=False)
-  tv(1240,573,282,heard,'a',1 if F>=restart+FLIGHT or F<28+FLIGHT else 5,wave_at=restart+FLIGHT)
+  tv(1240,573,282,heard,'a',1 if F>=restart+FLIGHT or F<24+FLIGHT else 5,wave_at=restart+FLIGHT)
   if not heard:rect(1240,424,137,99,13,'#100e12')
   bob=1 if F>=restart+FLIGHT else 4 if not heard and F<engage else 0
   puppet('b',1450,584,211,bob,bounce(restart+FLIGHT,16),restart+FLIGHT+4)
@@ -1209,6 +1268,17 @@ def recap():
    pill(x,665+drop((F-drop_at)/14,46),detail,color,465,29)
   if active==j and app<=F<cue(3)-35:
    for dx in (-25,0,25):dot(x+dx,200-6*sin(T*7+dx/19),7,color)
+def syntax_row(row,y,size,active):
+ while font(size,1).getlength(row)>1158:size-=1
+ face=font(size,1)
+ for token in re.finditer(r'"[^"]*"|\w+|[^\w\s]+',row):
+  word=token.group()
+  color=('#ffaca3' if word in ('const','if','return','new') else
+         '#a0f3df' if word.startswith('"') or word in ('null','undefined','TrackMetadata') else
+         '#a8d7ff' if word in ('WebSocket','JSON','MediaStream') else
+         gold if active or row[token.end():].startswith('(') else cream)
+  d.text((369+face.getlength(row[:token.start()]),y),word,color,font=face,anchor='lm')
+
 def code_stage(i):
  sender=i!=33
  phase=0 if F<cue(1) else 1 if sender or F<cue(2) else 2
@@ -1222,10 +1292,10 @@ def code_stage(i):
   rows=PUBLISH[2:]
   # When publication produces a ticket, let the viewer read the
   # readyState guard before the callback sends anything.
-  print_at=75 if i==32 else cue(1)
-  send_at=118 if i==32 else 66
+  print_at=80 if i==32 else cue(1)
+  send_at=114 if i==32 else 62
   focus=1 if F<print_at else 3 if F<send_at else 4
-  if i==32 and 44<=F<print_at:focus=2
+  if i==32 and 38<=F<print_at:focus=2
   label(606,223,'WebSocket still open' if i==55 else 'Your app’s open WebSocket',31,'#a3eee0')
   text(1340,223,'Session '+session,34,gold,1)
   y0=282;dy=51
@@ -1234,7 +1304,7 @@ def code_stage(i):
           'Your app manages the WebSocket.')
  else:
   rows=RECEIVE[phase]
-  focus=(3 if F<30 else 1,0 if F<cue(1)+26 else 2,1 if F<cue(2)+36 else 2)[phase]
+  focus=(3 if F<40 else 1,0 if F<cue(1)+49 else 2,1 if F<cue(2)+40 else 2)[phase]
   y0=(328,328,298)[phase];dy=55
   for k,name in enumerate(('Create the pull','Update metadata','Display the track')):
    x=555+375*k
@@ -1246,7 +1316,7 @@ def code_stage(i):
   if j==focus:
    rect(931,y,1196,51,9,'#303e52')
    dot(351,y,6,gold)
-  text(369,y,row,39 if sender or not phase else 41,gold if j==focus else cream,1,1158,'lm')
+  syntax_row(row,y,39 if sender or not phase else 41,j==focus)
  label(932,656,footer,34,'#a3eee0')
  if sender:
   puppet('a',144,450,244,4 if print_at<=F<send_at else 5,bounce(print_at,12))
@@ -1282,21 +1352,22 @@ def selector(turn):
 def sender():
  machine('push',1310,564,290)
  label(1310,588,'One push',30)
-def fallback(recap=False):
- # Hold the entire last arrangement into the next spoken question.
+def fallback():
  marks=device_marks(15,cues['15'])
  unplug,latched=marks['unplug'],marks['laptop']
- t=cues['15'][-1] if recap else F
- usb=t<unplug
- ready=t>=latched
- heading('Why does one push keep working?' if recap else
-         'The library can switch cameras' if t>=unplug+14 else 'Alice prefers her USB webcam')
+ replug,restored=marks['replug'],marks['restored']
+ t=F
+ usb=t<unplug or t>=restored
+ ready=latched<=t<restored
+ heading('One push, even when the camera changes' if t>=cue(5) else
+         'Back to the USB webcam' if t>=replug else
+         'Switch to the laptop camera' if t>=unplug else 'Alice prefers her USB webcam')
  stage(800,664,1480,550,'Alice’s browser')
  who=1 if ready else 3 if not usb else 5 if t>=cue(1) else 0
- puppet('a',247,577,291,who,0 if recap else bounce(unplug,29)+bounce(latched,17),None if recap else latched+3)
+ puppet('a',247,577,291,1 if t>=restored else who,bounce(unplug,29)+bounce(latched,17)+bounce(restored,17),restored if t>=restored else latched+3)
  # An unplugged webcam hangs by its own lead. Its plug never touches
  # the lower cable. The built-in camera has a separate contact.
- q=ease((t-unplug+4)/21)
+ q=ease((t-unplug+4)/21)-ease((t-replug+21)/21)
  settle=(t-unplug-17)/16
  if 0<settle<1:q+=.12*sin(2*pi*settle)*(1-settle)
  usb_lead((548,294),(841,313),q,1.34,selector_end=True)
@@ -1305,21 +1376,20 @@ def fallback(recap=False):
  for j in range(-4,5):
   a=j*.112
   dot(988-170*cos(a),414+170*sin(a),4,'#b77b47')
- socket(851,313,usb);socket(851,515,ready)
- turn=ease((t-latched+24)/24)
+ socket(851,313,t<unplug or t>=replug);socket(851,515,ready)
+ turn=ease((t-latched+24)/24)-ease((t-restored+24)/24)
  if latched<=t<latched+8:turn+=.029*sin(pi*(t-latched)/8)
  selector(turn)
  cam(509,399,148,usb)
- laptop(508,598,164,who if ready else None,None if recap else latched+3)
+ laptop(508,598,164,who if ready else None,latched+3)
  label(681,269,'USB webcam',31,green if usb else navy)
  label(707,588,'Laptop camera',31,green if ready else navy)
  pill(1068,276,'broadcastTrack',navy,298,32)
  sender()
- if not recap:
-  burst(491,299,(t-cue(1)-18)/19,48,green)
-  burst(851,313,(t-unplug)/18,59)
-  burst(508,448,(t-latched)/18,60,green)
- device_code(PUSH_LINE,focus='client.push' if recap else None)
+ burst(491,299,(t-restored)/19,48,green)
+ burst(851,313,(t-unplug)/18,59)
+ burst(508,448,(t-latched)/18,60,green)
+ device_code(PUSH_LINE,focus='client.push' if t>=cue(5) else None)
 def track_slot(change):
  # Two painted slats pass behind one fixed aperture. Keep both lines
  # of TypeScript motionless and use teal exclusively for the media.
@@ -1344,36 +1414,29 @@ def track_slot(change):
  im.paste(track,box)
  for dx in (-297,297):dot(x+dx,y,5,'#99541e')
 def readable():
- if F<cue(1):return fallback(True)
- single=F<cue(2)
  marks=device_marks(45,cues['45'])
  take,swap=marks['takeover'],marks['swap']
- heading('Push accepts a single track' if single else 'A readable can change' if F<cue(4) else 'Same sender, new track')
- stage(800,664,1480,550,'Single-track example' if single else 'Alice’s camera swap, replayed' if F<swap else 'No new negotiation')
- puppet('a',216,577,246,5 if F>=cue(3) and F<swap else 1 if F>=swap else 0,bounce(swap,19),swap)
+ heading('Bob keeps watching' if F>=cue(3) else 'Same sender, new track' if F>=cue(1) else 'The broadcast track can change')
+ stage(800,664,1480,550,'Alice’s camera swap, replayed' if F<swap else 'One push, one pull')
+ puppet('a',216,577,246,5 if cue(1)<=F<swap else 1 if F>=swap else 0,bounce(swap,19),swap)
  path=((988,414),(1308,449),32)
  cable(*path)
  # Follow the new source through to the original, still turning sender.
  packet(*path,(F-swap+16)/21,24)
  sender()
  board(766,416,805,353)
- if single:
-  text(766,317,'MediaStreamTrack',47,cream,1)
-  cam(766,535,163)
-  device_code('client.push(track)',focus='track')
-  return
  text(766,311,'camera.broadcastTrack',42,cream,1)
  text(766,375,'Readable<MediaStreamTrack | undefined>',31,'#a0f3df',1,725)
  track_slot(start(take-8,take+10))
  burst(1072,481,(F-take-6)/18,52,gold)
  burst(1221,458,(F-swap)/19,76,green)
- device_code(PUSH_LINE,focus='camera.broadcastTrack' if F<cue(4) else 'client.push')
+ device_code(PUSH_LINE,focus='camera.broadcastTrack' if F<cue(2) else 'client.push')
 
 def preview():
  share=device_marks(14,cues['14'])['share']
  live=F>=share
  who=5 if not live else 2 if share+10<=F<share+14 else 1
- heading('Send the camera track' if live else 'Preview before sharing')
+ heading('Send the camera track' if live else 'Only the broadcast track can be pushed' if F>=cue(11) else 'Preview before sharing')
  stage(800,664,1480,550,'Alice’s browser')
  puppet('a',247,577,291,who,bounce(share,22),share+14)
  # The preview is a continuous local branch. Only the feed below the
@@ -1395,7 +1458,8 @@ def preview():
  pill(893,545,'Camera' if connected else 'Black frames',green if connected else navy,190,27)
  sender()
  burst(718,545,(F-share)/16,72,green)
- device_code(SHARE if live else PREVIEW)
+ device_code(SHARE if live else PUSH_LINE if F>=cue(11) else
+             PREVIEW+'   •   camera.broadcastTrack' if F>=cue(9) else PREVIEW)
 
 def library(i,u):
  f=F
@@ -1405,43 +1469,49 @@ def library(i,u):
  if i in (16,17):return switches(i)
  # Carry the queue through the pause after “waits”. The batch has
  # finished when the next narration turns to each pull’s own state.
- if i==22 or i==23 and f<18:return queue()
+ if i==22 or i==23 and f<24:return queue()
  if i in (20,21,23):return batch(i)
 
  if i in (32,33,55):return code_stage(i)
  if i==14:
   step=sum(f>=v for v in cues["14"][1:])
-  if step>=6:return preview()
-  heading(['Your app chooses when to ask','Request both devices together',
-           'Or ask separately','Start with the microphone',
-           'Add the camera for a preview','The browser controls the prompts'][step],
+  if step>=8:return preview()
+  heading(['Before Alice shares her camera','Alice grants permission in the browser',
+           'Your app chooses when to ask','Request both devices together',
+           'Or ask separately','Acquire the camera',
+           'The library monitors available cameras','Keep a working video track ready'][step],
           'Camera and microphone access')
   stage(800,660,1290,480,'Alice’s browser')
-  puppet('a',394,590,314,5 if step in (1,3,4) else 1 if step==5 else 0,bounce(cue(step),14) if step in (1,3,4) else 0)
-  for x,device,active in [(837,'Microphone',step==1 or step>=3),(1186,'Camera',step==1 or step>=4)]:
+  puppet('a',394,590,314,5 if step in (1,3,4) else 1 if step>=5 else 0,bounce(cue(step),14))
+  for x,device,active in [(837,'Microphone',3<=step<6),(1186,'Camera',step==3 or step>=5)]:
+   if x==837 and step>=6:
+    laptop(x,520,219,None)
+    pill(x,564,'Laptop camera',navy,257,30)
+    continue
    if x==837:put('mic',x,520,219)
    else:cam(x,520,210,active)
    pill(x,564,device,green if active else navy,239,30)
    led(x+143,564,13,active)
-   if step==1 or step==(3 if x==837 else 4):
+   if step==3 or step==(4 if x==837 else 5):
     burst(x+143,564,(f-cue(step))/21,42,green)
-  device_code([MEDIA,BOTH,DEVICES,MIC,CAMERA,'Local access granted'][step])
+  device_code([MEDIA,'Camera permission',DEVICES,BOTH,MIC,CAMERA,
+               'Laptop camera   •   USB webcam','USB webcam ready'][step])
  if i==15:return fallback()
  if i==45:return readable()
  if i in (18,19):return negotiate(i)
  if i==27:
   heading('Leave the call','Alice’s app')
   board(960,411,1164,494)
-  puppet('a',190,626,318,1 if f>=110 else 0,wave_at=113)
-  for j,(name,end) in enumerate([('await published.close()',.423),('await media.dispose()',.69),('await client.dispose()',.94)]):
+  puppet('a',190,626,318,1 if f>=118 else 0,wave_at=121)
+  for j,(name,end) in enumerate([('await published.close()',cue(1)),('await media.dispose()',cue(2)),('await client.dispose()',cue(3)-9)]):
    y=318+j*135
    if not j:
-    text(474,y-57,'unsubscribe();',36,gold if F<27 else '#a3eee0',1,747,'lm')
+    text(474,y-57,'unsubscribe();',36,gold if F<33 else '#a3eee0',1,747,'lm')
    waiting=j>0 and f<cue(j)
-   active=not waiting and u<end and (j or F>=27)
+   active=not waiting and f<end and (j or F>=33)
    text(474,y,name,38,gold if active else cream,1,747,'lm')
-   pill(1325,y-25 if not j else y,'Done' if u>=end else 'Next' if waiting else 'Active',green if u>=end else '#425674' if waiting else red,211)
-  if f>108:burst(205,253,(f-108)/21,48)
+   pill(1325,y-25 if not j else y,'Done' if f>=end else 'Next' if waiting else 'Active',green if f>=end else '#425674' if waiting else red,211)
+  if f>116:burst(205,253,(f-116)/21,48)
   text(800,694,'Your app owns the lifetime of the call.',31)
 
 def setup_note(x,y,back):
@@ -1468,20 +1538,20 @@ def negotiate(i):
  stage(278,662,490,483,'Alice’s browser')
  stage(1322,662,490,483,'Cloudflare')
  put('crane',800,618,410,482)
- puppet('a',193,600,253,5 if local and F>=cue(1) or not local and F<148 else 1 if not local and F>=215 else 0,wave_at=215)
+ puppet('a',193,600,253,5 if local and F>=cue(1) or not local and not back else 1 if F>=226 else 0,wave_at=226)
  machine('push',407,600,222);machine('sfu',1322,611,230)
  label(800,564,'Your server',31,red)
  if not local:put('lock',800,529,61,0,False)
  if local:
-  x=399+401*start(84,153)
-  code='const offer = await pc.createOffer();' if F<98 else 'await pc.setLocalDescription(offer);'
+  x=399+401*start(80,139)
+  code='const offer = await pc.createOffer();' if F<92 else 'await pc.setLocalDescription(offer);'
  else:
-  x=800+524*start(58,128)-925*start(148,215)
+  x=800+524*start(90,142)-925*start(cue(2),226)
   code='await pc.setRemoteDescription(answer);' if back else 'return routeRealtimeRequest({ request, appId, token });' if forwarding else 'Can Alice publish in this room?'
  if not local or F>=cue(1):
   # Guide the folded note beneath the lettering on the server arch.
   setup_note(x,316+92*ease((x-416)/150)*ease((1308-x)/172),back)
-  if back:burst(396,316,(F-215)/20,111,green)
+  if back:burst(396,316,(F-226)/20,111,green)
  device_code(code,focus='token' if forwarding and not back else None)
 
 def batch_crate(x,b,h,count):
@@ -1505,7 +1575,7 @@ def pull_slip(j,cx):
  # narrows the spaces, then seat each tab on its woodblock beat.
  at=batch_arrival(j)
  if F>=at:return
- gather=start(10,29)
+ gather=start(12,39)
  seat=start(at-8,at)
  tx=lerp(413+j*119,cx+(j-2.5)*36,gather)
  ty=lerp(310,276,gather)+81*seat
@@ -1532,19 +1602,19 @@ def batch(i):
  heading({20:'Six cameras at once',21:'Six pulls in one batch',23:'Each pull has its own state'}[i])
  stage(585,664,1100,542,'Bob’s browser')
  if i==20:bob=1 if F<cue(1) else 3 if F<cue(1)+38 else 4
- elif i==21:bob=4 if F<80 else 5 if F<cue(2) else 0
- else:bob=3 if cue(1)<=F<87 else 4 if F>=87 else 0
+ elif i==21:bob=4 if F<104 else 5 if F<cue(2) else 0
+ else:bob=3 if cue(1)<=F<97 else 4 if F>=97 else 0
  puppet('r',207,587,283,bob,bounce(cue(1)) if i==23 else 0)
  if i==21:
   machine('sfu',1395,568,270)
   label(1395,610,'via your server',29,red)
-  cx=950+172*start(75,112)
+  cx=950+172*start(98,144)
   batch_crate(cx,594,216,sum(F>=batch_arrival(j) for j in range(6)))
   for j in range(6):
    pull_slip(j,cx)
   if F>=cue(1):
    pill(602,370-40*start(cue(2)-10,cue(2)),'One request',green,304,34)
-   burst(1124,322,(F-112)/22,57,green)
+   burst(1124,322,(F-144)/22,57,green)
   if F>=cue(2):
    capacity(602,469)
   if F>=cue(2):

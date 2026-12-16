@@ -6,6 +6,7 @@ def at(n):
  return f'{s//60:02}:{s%60:02}.{n%24:02}'
 def read(n):return json.load(open(n+'.json'))
 def section(i):
+ if i==62:return 'app_panel'
  if i in (14,15,45,23,12):
   return {14:'library / preview',15:'fallback',45:'readable',23:'queue / batch',12:'listener / net'}[i]
  for name,ids in [('code_stage',[32,33,55]),('room / gantry',[0,2,3,24,26]),('publish',[1,25]),('switches',[16,17]),('negotiate',[18,19]),('batch',[20,21,23]),('queue',[22]),('recap',[28]),('fan',[60,4,61]),('inside',[5]),('net',range(6,13))]:

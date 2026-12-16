@@ -1,6 +1,6 @@
 import numpy as np, json,sys,wave,math
 import sfu_cues as route
-from device_cues import UNPLUG, OPEN_LOSS, recovery_marks, device_marks, video_marks, screen_turn, batch_arrival
+from device_cues import opening_marks, recovery_marks, device_marks, video_marks, screen_turn, batch_arrival
 R=24000
 def mix(film):
  rng=np.random.default_rng(77)
@@ -91,13 +91,14 @@ def mix(film):
   if i in (0,60):
    for j,m in enumerate([62,66,69,76,74]):note(at+.12+.188*j,m,.066 if j<3 else .052,1.34,j*.26-.52,'bell' if j>=3 else 'pluck')
   if i==0:
-   unplug(at+UNPLUG/24,.35)
-   click(at+OPEN_LOSS/24,-.19)
-   hush(at+OPEN_LOSS/24,at+l,.45)
+   disconnect,lost=opening_marks(cues['0'])
+   unplug(at+disconnect/24,.35)
+   click(at+lost/24,-.19)
+   hush(at+lost/24,at+cues['0'][6]/24,.45)
   if i in (1,32,55,25):
-   printout(at+{1:95,32:75,55:38,25:106}[i]/24,-.57 if i in (32,55) else -.06)
+   printout(at+{1:cues['1'][2]-22,32:80,55:39,25:126}[i]/24,-.57 if i in (32,55) else -.06)
   if i in (2,26):
-   a,b=(54,102) if i==2 else (2,58)
+   a,b=(60,106) if i==2 else (2,46)
    carriage(at+a/24,(b-a)/24)
   if i==24:
    lost,grace,attempts=recovery_marks(cues['24'])
@@ -118,7 +119,7 @@ def mix(film):
    # alert is in Alice's browser and the answering bell is in Bob's.
    marks=device_marks(i,cues[str(i)])
    actions={14:[('both',.2),('mic',.03),('camera',.39),('share',-.1)],
-            15:[('laptop',-.23)],45:[('takeover',-.05)],
+            15:[('laptop',-.23),('replug',.02),('restored',-.23)],45:[('takeover',-.05)],
             16:[('mute',-.55),('unmute',-.55)],17:[('dark',.1),('resume',-.55)]}
    for event,pan in actions[i]:
     when=at+marks[event]/24
@@ -134,13 +135,13 @@ def mix(film):
   if i==21:
    for j in range(6):
     note(at+batch_arrival(j)/24,53+3*j,.056,.136,.1,'wood')
-   wind(at+80/24)
-   click(at+112/24,.6)
-  clicks={28:[48,53,58],25:[49],20:[9+j*8 for j in range(6)],27:[64,105,142],18:[54],19:[57,148],23:[52]}
+   wind(at+104/24)
+   click(at+144/24,.6)
+  clicks={28:[57,62,67],25:[61],20:[9+j*8 for j in range(6)],27:[73,104,144],18:[60],19:[90,160],23:[64]}
   if i==22:click(at+screen_turn(cues[str(i)])/24,.35)
   for z in clicks.get(i,[]):click(at+z/24,.35)
   if i==5:
-   wind(at+1.8);chime(at+2.46);wind(at+3.8)
+   wind(at+64/24);chime(at+82/24);wind(at+(frames-12)/24)
   # In the wide shot the sound travels left to right with the marked
   # image. Keep the chord softer than the narration, even at five TVs.
   if i==4:
@@ -162,6 +163,15 @@ def mix(film):
   if i==8:
    note(at+route.CROSS[1]/24,69,.039,.68,0,'bell')
    for j in range(3):note(at+(route.CROSS[-1]+j*2)/24,[74,78,81][j],.026,.63,.4+j*.16,'bell')
+  if i==62:
+   reveal,push,bob,friends,launch,receive,_,show=route.panel_marks(*cues['62'][1:4])
+   hush(at+(reveal-14)/24,at+(reveal+10)/24,.46)
+   wind(at+(reveal-4)/24)
+   for z,pan in [(push,-.4),(bob,.36),(friends,.46)]:
+    switch(at+z/24,pan,True)
+   note(at+launch/24,62,.033,.50,-.4)
+   note(at+receive/24,69,.025,.43)
+   chime(at+show/24,.44)
   if i==11:
    click(at+route.MIC_ON/24,.5)
    # Bob, Alice and the Tokyo listener, in transmission order.
@@ -180,7 +190,7 @@ def mix(film):
     for j,f in enumerate([15,8,3,0]):
      note(at+(z-f)/24,61-j*2,.023,.078,p,'wood')
    note(at+route.STILL_LIVE[-1]/24,78,.032,.55,.53,'bell')
-  if i==25:chime(at+146/24)
+  if i==25:chime(at+178/24)
   at+=l
  for j,m in enumerate([50,57,66,74]):note(dur-1.44+j*.115,m,.033,1.44-j*.115,.18*j-.3,'bell')
  # Slightly favour the short practical cues over the steady accompaniment.

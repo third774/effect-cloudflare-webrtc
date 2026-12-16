@@ -31,7 +31,7 @@ def voice_sync(movie,film):
    offsets.append(abs(lag))
   start+=bounds[-1]*1000
  assert start==len(dry)
- print(film,len(offsets),'speech takes, largest offset',max(offsets)/24,'ms',flush=True)
+ print(film,len(offsets),'speech phrases, largest offset',max(offsets)/24,'ms',flush=True)
 
 def subtitles(movie,film,frames):
  # Check the *decoded* cues as well as the script. A transcript-only
@@ -127,41 +127,49 @@ def verify(f):
  # Include the exact poster and final exposure, the opening question,
  # and the visible answer. Keep the contact sheet in complete rows.
  last=(int(v['nb_frames'])-1)/24
+ # Use local frames so a changed scene cannot shift the rest of the proof.
+ marks=json.load(open(f+'-cues.json'))
+ start=0
+ starts={}
+ for scene in json.load(open(f+'-order.json')):
+  starts[scene]=start
+  start+=marks[str(scene)][-1]
+ def local(scene,*frames):
+  assert all(0<=n<marks[str(scene)][-1] for n in frames),(scene,frames)
+  return [(starts[scene]+n)/24 for n in frames]
  if f=='Library':
-  times=[0,3.5,6.75,
-         10.75,15.4,19.9,        # waiting, published, app relay
-         23.6,26.7,28.7,         # callback, open socket check, send
-         32.46,33.15,33.8,       # marked frame before and after the SFU
-         37,39.9,42.9,            # writable, metadata update, track subscription
-         45.5,47.8,49.65,51.8,53.75,55.6,58,59.5,61, # access and preview
-         65.4,67.5,69.5,         # plugged in, detached, laptop engaged
-         73.6,76,83,             # single input and both readable values
-         85.4,91,96,             # live, silent at Bob, warning at Alice
-         100.8,105.6,107.6,      # first word, camera light on and off
-         111,114.7,118.3,
-         124,127.3,130.5,        # permission check, server route, answer
-         136,140.9,144.6,        # independent calls, gathering, one request
-         153.7,155.17,159,         # queued, active, single retry
-         165.7,166.8,167.8,       # ICE grace and two retry delays
-         173,175.3,177.5,        # A, printing B, unchanged track name
-         178.5,182,183,          # new session ID, socket guard and send
-         186,                    # A still at Bob
-         188.55,189.6,190.9,195, # B in the writable, fresh video, cleanup
-         201,204,206.5,last]      # app, Cloudflare, library and closing card
+  sender=local(32,28,104,136)
+  receiver=local(33,54,148,232)
+  devices=local(14,32,94,148,202,250,314,366,522,688,756,840,894)
+  times=[*local(0,0,82,216,278,410),*local(1,60,182),*local(2,90),
+         *sender,*local(3,84,100,112),*receiver,*devices,
+         *local(15,80,132,168,270,310),*local(45,88,150,238),
+         *local(16,22,168,294,424),*local(17,92,124,200,314,424),
+         *local(18,98),*local(19,26,120,198),
+         *local(20,86),*local(21,70,178),
+         *local(22,176),*local(23,14,110),
+         *local(24,110,168,190), # grace, 500 ms and 1 s delays
+         *local(25,90,150,206,236),*local(55,52,78),
+         *local(26,30,90,136,164),*local(27,86),
+         *local(28,72,126,204),last]
+  selected={*local(0,82,216,278,410),*local(1,182),*sender,*receiver,
+            *local(14,32,148,366,688,840,894),*local(15,168,270),*local(16,294),*local(17,200,314,424),
+            *local(24,110,190),*local(25,206,236),*local(55,78),
+            *local(26,30,90,164),*local(28,204)}
+  code=[*sender,*receiver,*devices[2:6],*devices[7:10],devices[-1],*local(17,314),*local(55,78),*local(26,90,164)]
  else:
-  times=[0,2.7,7.8,              # Bob and the four waiting TVs
-         9.7,15.08,16.45,         # left cable, one frame in, five out
-         17.4,21,28.6,             # wave appears, cutaway and possible routes
-         30.95,32.1,34.2,        # first subscription
-         36.6,38.6,40.1,         # one crossing and the three London copies
-         43.65,46.7,49.3,        # Tokyo branch and the distribution tree
-         50.5,55.2,58.6,         # five copies, westbound audio and both listeners
-         59.42,61.25,62.9,       # two switches, just video, trunk retracting
-         63.55,63.96,64.58,      # Alice still hears Bob, Tokyo sees Alice
-         64.95,67.75,69.35,      # Tokyo video continues, closing flight
-         70.5,72,last]
- selected=({3.5,6.75,15.4,23.6,26.7,28.7,37,39.9,42.9,45.5,49.65,58,67.5,96,107.6,165.7,167.8,177.5,178.5,183,186,188.55,190.9,206.5}
-           if f=='Library' else {2.7,7.8,15.08,16.45,17.4,28.6,32.1,40.1,43.65,50.5,55.2,58.6,59.42,61.25,62.9,63.55,63.96,64.58,64.95,67.75,69.35})
+  _,app,choices,delivery,end=marks['62']
+  panel=local(62,(app+choices)//2,choices+3*(delivery-choices)//4,(delivery+end)//2)
+  routes=[*local(11,62,136),             # westbound audio and both listeners
+          *local(12,12,56,102),           # two switches, just video, trunk retracting
+          *local(12,114,126,142,156),     # Alice still hears Bob, Tokyo sees Alice
+          *local(61,72,120)]              # closing flight
+  times=[*local(60,0,58,172),*local(4,18,160,204,226),
+         *local(5,92),*local(6,144),*local(7,56,84,134),
+         *local(8,54,130,168),*local(9,48,114),*local(10,40,76),
+         *panel,*routes,*local(61,158,208),last]
+  selected={*local(60,58,172),*local(4,160,204,226),*local(6,144),
+            *local(7,84),*local(8,168),*local(9,48),*local(10,76),*panel,*routes}
  samples=[]
  pictures={}
  for t,at,pic in sample_frames(name,times):
@@ -176,5 +184,5 @@ def verify(f):
  contact(f+'-frames.jpg',times)
  if f=='Library':
   contact('review-opening.jpg',times[:12])
-  contact('code-preview.jpg',[23.6,26.7,28.7,37,39.9,42.9,45.5,47.8,49.65,51.8,53.75,58,183,188.55,190.9])
+  contact('code-preview.jpg',code)
 for f in sys.argv[1:]:verify(f)
