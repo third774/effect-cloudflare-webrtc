@@ -88,6 +88,9 @@ describe("Push", () => {
           { rid: "l" }
         ]);
         expect(peerConnection.operations).toEqual([
+          "setRemoteDescription:offer",
+          "createAnswer",
+          "setLocalDescription:answer",
           "addTransceiver",
           "createOffer",
           "setLocalDescription:offer",

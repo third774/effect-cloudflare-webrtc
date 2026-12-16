@@ -186,7 +186,8 @@ it("recovers queued work after a signaling failure before or after SFU allocatio
         let armed = true;
         f.peerConnections.configure = (pc) => {
           pc.beforeOperation = (name) => {
-            if (!armed || name !== step) return;
+            if (!armed || name !== step || pc.connectionState !== "connected")
+              return;
             armed = false;
             return f.controls.hold(name);
           };

@@ -64,8 +64,12 @@ type NegotiationPushError = PushError;
  */
 export interface Negotiator {
   readonly establishServerEvents: (
-    listen: (channel: RTCDataChannel) => void
-  ) => Effect.Effect<void, ApiError | NegotiationOutcomeUnknown>;
+    listen: (channel: RTCDataChannel) => () => void
+  ) => Effect.Effect<
+    RTCDataChannel,
+    ApiError | NegotiationOutcomeUnknown,
+    Scope.Scope
+  >;
   readonly push: (
     input: PushInput
   ) => Effect.Effect<PushResult, NegotiationPushError, Scope.Scope>;
@@ -83,7 +87,7 @@ export interface Negotiator {
   ) => Effect.Effect<void, ApiError | TrackError>;
   /**
    * Pushes a video media section that has no track (BUG-60). It must be the
-   * first exchange of the session. The section is never closed.
+   * first media exchange after server-events. The section is never closed.
    */
   readonly reserveVideoSection: Effect.Effect<
     void,
@@ -228,17 +232,20 @@ export const makeNegotiator = (options: {
         | "icegatheringstatechange"
         | "connectionstatechange"
         | "signalingstatechange",
-      ready: () => boolean
+      ready: () => boolean,
+      channel?: RTCDataChannel
     ) =>
       Effect.callback<void>((resume) => {
         const check = () => {
           if (ready()) resume(Effect.void);
         };
         peerConnection.addEventListener(event, check);
+        channel?.addEventListener("open", check);
         check();
-        return Effect.sync(() =>
-          peerConnection.removeEventListener(event, check)
-        );
+        return Effect.sync(() => {
+          peerConnection.removeEventListener(event, check);
+          channel?.removeEventListener("open", check);
+        });
       }).pipe(
         Effect.timeoutOrElse({
           duration: config.negotiationTimeout,
@@ -817,7 +824,13 @@ export const makeNegotiator = (options: {
                 }),
               catch: unknown("createDataChannel")
             });
-            listen(channel);
+            const unsubscribe = listen(channel);
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                unsubscribe();
+                channel.close();
+              })
+            );
             const answer = yield* sdp("createAnswer", () =>
               peerConnection.createAnswer()
             );
@@ -847,8 +860,12 @@ export const makeNegotiator = (options: {
             yield* waitForStableSignalingState;
             yield* waitForBrowser(
               "connectionstatechange",
-              () => peerConnection.connectionState === "connected"
+              () =>
+                peerConnection.connectionState === "connected" &&
+                channel.readyState === "open",
+              channel
             );
+            return channel;
           })
         ),
       reserveVideoSection,

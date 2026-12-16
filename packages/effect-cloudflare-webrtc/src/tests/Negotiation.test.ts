@@ -57,6 +57,9 @@ describe("Negotiation", () => {
         ]
       });
       expect(env.peerConnections.latest().operations).toEqual([
+        "setRemoteDescription:offer",
+        "createAnswer",
+        "setLocalDescription:answer",
         "addTransceiver",
         "addTransceiver",
         "addTransceiver",
@@ -78,7 +81,7 @@ describe("Negotiation", () => {
         yield* waitForTag(pulled.state.get, "Live");
       }
       expect(trackCounts(env.sfu.requestsTo("/tracks/new"))).toEqual([3]);
-      expect(env.sfu.requestsTo("/renegotiate")).toHaveLength(1);
+      expect(env.sfu.requestsTo("/renegotiate")).toHaveLength(2);
     }).pipe(Effect.provide(env.layer));
   });
 
@@ -136,8 +139,8 @@ describe("Negotiation", () => {
       ];
       // The order of the two exchanges is not important. They do not mix.
       expect([
-        [...pushExchange, ...pullExchange],
-        [...pullExchange, ...pushExchange]
+        [...pullExchange, ...pushExchange, ...pullExchange],
+        [...pullExchange, ...pullExchange, ...pushExchange]
       ]).toContainEqual(operations);
     }).pipe(Effect.provide(env.layer));
   });
@@ -372,9 +375,6 @@ describe("Negotiation", () => {
     () => {
       const env = makeTestEnvironment();
       return Effect.gen(function* () {
-        env.peerConnections.configure = (pc) => {
-          pc.autoConnect = false;
-        };
         const realtime = yield* RealtimeClient;
         const scope = yield* Scope.make();
         const pushed = yield* realtime

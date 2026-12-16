@@ -202,6 +202,15 @@ export class FakeSfu {
         body: { errorCode: "session_error", errorDescription: "No session" }
       };
     }
+    if (request.path.endsWith("/datachannels/establish")) {
+      return {
+        status: 200,
+        body: {
+          sessionDescription: { type: "offer", sdp: "{}" },
+          dataChannel: { dataChannelName: "server-events", id: 0 }
+        }
+      };
+    }
     const tracks = arrayField(request.body, "tracks");
 
     if (request.path.endsWith("/tracks/new")) {

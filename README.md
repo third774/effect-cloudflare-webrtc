@@ -359,7 +359,13 @@ const unsubscribe = client.onServerEvent(({ data }) => {
 unsubscribe();
 ```
 
-Listeners share one `server-events` DataChannel per session and follow
+Every session waits for the peer connection to connect and the `server-events`
+DataChannel to open before it pushes or pulls a track. This also applies on
+reconnect, even without listeners. If you use a custom proxy, allow
+`POST /sessions/:id/datachannels/establish` and `PUT /sessions/:id/renegotiate`.
+If setup fails, the session cannot start media.
+
+Listeners share one channel per session and follow
 reconnects. A listener keeps the session open. When the last listener leaves,
 active pushes and pulls continue. Firefox still reserves a video section
 without a track to prevent codec conflicts when a video pull precedes a push.

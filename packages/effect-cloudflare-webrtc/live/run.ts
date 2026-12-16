@@ -558,8 +558,7 @@ async function runFirstSectionCloseScenario(
   const remote = await open();
   const local = await open();
   try {
-    // The pull comes first, so that its media section is the first one of
-    // the session of `local`. That section has the BUNDLE tag.
+    // Exercise a video push after a video pull on the same session.
     await remote.evaluate(() => window.live.publish("remote"));
     const remoteTrack = await until(
       () => remote.evaluate(() => window.live.publishedMetadata[0]),

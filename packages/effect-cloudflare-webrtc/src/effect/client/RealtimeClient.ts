@@ -5,6 +5,7 @@ import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -906,19 +907,17 @@ const make = (config?: RealtimeConfig) =>
     return RealtimeClient.of({
       sessionState: map(fromSubscriptionRef(manager.state), publicSessionState),
       serverEvents: Stream.unwrap(
-        manager.use.pipe(
-          Effect.as(
-            openSession.pipe(
-              Stream.switchMap((slot) =>
-                slot._tag === "Open"
-                  ? slot.session.serverEvents
-                  : slot._tag === "Failed"
-                    ? Stream.fail(slot.error)
-                    : Stream.empty
+        Effect.gen(function* () {
+          const subscription = yield* PubSub.subscribe(manager.messages);
+          yield* manager.use;
+          return Stream.fromSubscription(subscription).pipe(
+            Stream.interruptWhen(
+              Stream.runForEach(openSession, (slot) =>
+                slot._tag === "Failed" ? Effect.fail(slot.error) : Effect.void
               )
             )
-          )
-        )
+          );
+        })
       ),
       push,
       pull,
