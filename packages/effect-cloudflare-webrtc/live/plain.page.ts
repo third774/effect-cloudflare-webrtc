@@ -117,6 +117,10 @@ async function receivedBytes(track: MediaStreamTrack): Promise<number> {
 }
 
 const live: LiveApi = {
+  messages: [],
+  listen: () => {
+    realtime.onServerEvent((event) => live.messages.push(event.data));
+  },
   log,
   publishedMetadata,
 

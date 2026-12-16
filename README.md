@@ -344,6 +344,32 @@ When migrating device controls, replace `enable()` with `await acquire()` and
 options. To unmute directly, `await mic.startBroadcasting()` is sufficient.
 Screen sharing retains its existing controls.
 
+### SFU server events
+
+Use `onServerEvent` to connect before you have a track to push or pull.
+You can also subscribe during a call. No camera or microphone is required.
+
+```ts
+const unsubscribe = client.onServerEvent(({ data }) => {
+  // Check the payload before using it.
+  if (typeof data === "string") console.log(data);
+});
+
+// When you no longer need server events:
+unsubscribe();
+```
+
+Listeners share one `server-events` DataChannel per session and follow
+reconnects. A listener keeps the session open. When the last listener leaves,
+active pushes and pulls continue. Firefox still reserves a video section
+without a track to prevent codec conflicts when a video pull precedes a push.
+
+[Cloudflare documents the channel setup](https://developers.cloudflare.com/realtime/sfu/get-started/connection-patterns/#send-messages-between-two-endpoints)
+but does not specify a message format. The library delivers the browser's
+`MessageEvent<unknown>` without parsing `data`. Pass a second callback to
+`onServerEvent` to handle terminal errors. Use `client.sessionState`
+to check the connection. The channel can be open without receiving messages.
+
 ### Connection statistics
 
 `onStats` gives a sample of the statistics of the open session every

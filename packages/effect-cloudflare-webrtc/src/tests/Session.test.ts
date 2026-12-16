@@ -36,7 +36,31 @@ const waitForTag = <Tag extends SessionState["_tag"]>(
   });
 
 describe("Session", () => {
-  it.effect("SESS-02 nothing is requested until the first push or pull", () => {
+  it.effect(
+    "a rejected server-events subscription leaves the current session usable",
+    () => {
+      const env = makeTestEnvironment();
+      return Effect.gen(function* () {
+        const realtime = yield* useSession;
+        const before = yield* waitForTag("Open");
+        env.sfu.respondOnce("/datachannels/establish", {
+          status: 403,
+          body: {}
+        });
+        const failure = yield* Effect.flip(
+          Stream.runDrain(realtime.serverEvents)
+        );
+        expect(failure).toMatchObject({
+          _tag: "ApiResponseError",
+          status: 403
+        });
+        expect(yield* realtime.sessionState.get).toEqual(before);
+        expect(env.sfu.requestsTo("/datachannels/establish")).toHaveLength(1);
+      }).pipe(Effect.provide(env.layer));
+    }
+  );
+
+  it.effect("SESS-02 an unused client makes no requests", () => {
     const env = makeTestEnvironment();
     return Effect.gen(function* () {
       const realtime = yield* RealtimeClient;

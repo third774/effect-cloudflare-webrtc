@@ -59,7 +59,7 @@ export interface RealtimeConfig {
   /** The maximum number of tracks in one request. Default: 32. */
   readonly maxBatchSize?: number;
   /**
-   * How long the session stays open after the last push or pull closes.
+   * How long the session stays open after the last push, pull or server event listener ends.
    * Default: 5 s.
    */
   readonly sessionIdleTimeout?: Duration.Input;

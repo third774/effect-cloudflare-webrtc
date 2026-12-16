@@ -44,3 +44,14 @@ export const TracksResponse = Schema.Struct({
 export type TracksResponse = typeof TracksResponse.Type;
 
 export const EmptyResponse = Schema.Struct({});
+
+export const ServerEventsOffer = Schema.Struct({
+  sessionDescription: Schema.Struct({
+    type: Schema.Literal("offer"),
+    sdp: Schema.String
+  }),
+  dataChannel: Schema.Struct({
+    dataChannelName: Schema.Literal("server-events"),
+    id: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65534 }))
+  })
+});

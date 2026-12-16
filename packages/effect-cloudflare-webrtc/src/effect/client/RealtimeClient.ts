@@ -49,7 +49,7 @@ import type { ActiveSession, InternalSessionState } from "./internal/Session";
 export type { TransceiverEvent } from "./internal/Negotiator";
 
 export type SessionState =
-  /** No push and no pull is active. There is no peer connection. */
+  /** There is no active session. */
   | { readonly _tag: "Idle" }
   /** The session and the ICE servers are requested. */
   | { readonly _tag: "Connecting"; readonly attempt: number }
@@ -185,6 +185,8 @@ export class RealtimeClient extends Context.Service<
   RealtimeClient,
   {
     readonly sessionState: Subscribable<SessionState>;
+    /** Keeps a session open. Each message carries the original, unparsed data. */
+    readonly serverEvents: Stream.Stream<MessageEvent<unknown>, SessionError>;
     /** Publishes a track while the scope is open. */
     readonly push: <E = never, R = never>(
       source: BroadcastTrack<E, R>,
@@ -903,6 +905,21 @@ const make = (config?: RealtimeConfig) =>
 
     return RealtimeClient.of({
       sessionState: map(fromSubscriptionRef(manager.state), publicSessionState),
+      serverEvents: Stream.unwrap(
+        manager.use.pipe(
+          Effect.as(
+            openSession.pipe(
+              Stream.switchMap((slot) =>
+                slot._tag === "Open"
+                  ? slot.session.serverEvents
+                  : slot._tag === "Failed"
+                    ? Stream.fail(slot.error)
+                    : Stream.empty
+              )
+            )
+          )
+        )
+      ),
       push,
       pull,
       transceivers: Stream.fromPubSub(manager.transceivers),

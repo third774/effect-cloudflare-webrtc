@@ -11,6 +11,7 @@ import * as RcMap from "effect/RcMap";
 import * as RcRef from "effect/RcRef";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { PeerConnectionFailed } from "../Errors";
@@ -41,6 +42,7 @@ interface SharedPull extends PullResult {
 
 /** One peer connection and its SFU session. They are replaced together. */
 export interface ActiveSession {
+  readonly serverEvents: Stream.Stream<MessageEvent<unknown>, SessionError>;
   readonly auth: SessionAuth;
   readonly peerConnection: RTCPeerConnection;
   readonly negotiator: Negotiator;
@@ -235,7 +237,46 @@ export const makeSessionManager = (
           })
       });
 
+      // The SFU allocates this channel only once. Keep the exchange and
+      // channel in the session scope even if the first listener leaves.
+      const messages = yield* PubSub.sliding<MessageEvent<unknown>>(256);
+      const rejected = yield* Deferred.make<never, SessionError>();
+      const startEvents = yield* Effect.cached(
+        negotiator
+          .establishServerEvents((channel) => {
+            const receive = (event: MessageEvent<unknown>) => {
+              PubSub.publishUnsafe(messages, event);
+            };
+            channel.addEventListener("message", receive);
+            channel.addEventListener(
+              "close",
+              () => {
+                channel.removeEventListener("message", receive);
+              },
+              { once: true }
+            );
+          })
+          .pipe(
+            Effect.catch((error) =>
+              // A rejected request has not changed the SDP. Do not tear down
+              // a working call if the route forbids the optional channel.
+              errorAction(error) === "Fail"
+                ? Deferred.fail(rejected, error)
+                : fail(error)
+            ),
+            Effect.forkIn(scope)
+          )
+      );
       const session: ActiveSession = {
+        serverEvents: Stream.unwrap(
+          Effect.gen(function* () {
+            const subscription = yield* PubSub.subscribe(messages);
+            yield* startEvents;
+            return Stream.fromSubscription(subscription).pipe(
+              Stream.interruptWhen(Deferred.await(rejected))
+            );
+          })
+        ),
         auth,
         peerConnection,
         fail,

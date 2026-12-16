@@ -31,6 +31,8 @@ export interface PlannedFailure {
 }
 
 export interface LiveApi {
+  listen(): void;
+  readonly messages: unknown[];
   readonly log: string[];
   readonly publishedMetadata: Metadata[];
   /** Pushes a canvas track. The metadata arrives in `publishedMetadata`. */

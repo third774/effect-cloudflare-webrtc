@@ -21,6 +21,7 @@ import type {
   ConnectionStats,
   PullState,
   PushState,
+  SessionError,
   SessionState,
   TrackMetadata,
   TransceiverEvent
@@ -94,6 +95,11 @@ export interface PulledTrack {
 
 export interface RealtimeClient {
   readonly sessionState: Readable<SessionState>;
+  /** Keeps a session open for SFU messages. Call the returned function to unsubscribe. */
+  onServerEvent(
+    listener: (event: MessageEvent<unknown>) => void,
+    onError?: (error: SessionError) => void
+  ): () => void;
   /**
    * Publishes a source's broadcastTrack until `close()`. Each new track
    * replaces the track before it, with no new negotiation.
@@ -275,6 +281,20 @@ export function createRealtimeFromLayer(
 
   const realtime: RealtimeClient = {
     sessionState: session,
+    onServerEvent: (listener, onError) =>
+      whenReady((service) =>
+        forward(
+          runtime,
+          service.serverEvents.pipe(
+            Stream.tapError((error) =>
+              onError === undefined
+                ? Effect.logWarning("Server events stopped", error)
+                : Effect.sync(() => onError(error))
+            )
+          ),
+          listener
+        )
+      ),
 
     push: (source, pushOptions = {}) => {
       requireBroadcast(source);

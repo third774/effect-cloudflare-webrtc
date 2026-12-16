@@ -127,7 +127,7 @@ The options are all optional:
 | `negotiationTimeout`     | 5 s             | The time limit of each API request (but not of a pull), of each SDP call of the browser, and of the wait for a stable signaling state.  |
 | `pullTimeout`            | 15 s            | The time limit of a pull request. The SFU answers only when each track has media, or after about 8 s.                                   |
 | `iceDisconnectedTimeout` | 7 s             | How long the ICE connection can stay `disconnected` before the session is replaced.                                                     |
-| `sessionIdleTimeout`     | 5 s             | How long the session stays open after the last push or pull closes.                                                                     |
+| `sessionIdleTimeout`     | 5 s             | How long the session stays open after the last push, pull or server event listener ends.                                                |
 | `sessionStableAfter`     | 10 s            | How long a session must stay connected before the retry delay starts again from its first value.                                        |
 | `maxBatchSize`           | 32              | The maximum number of tracks in one request (1 to 64).                                                                                  |
 | `maxApiHistory`          | 100             | How many API requests and responses `realtime.history` keeps.                                                                           |
@@ -155,7 +155,29 @@ When the retries of a push or a pull stop, its state becomes `Failed`. When
 the retries of the session stop, the session state becomes `Failed`, and
 each push and each pull fails with `SessionFailed`.
 
-The session starts with the first push or pull. Nothing is sent before that.
+The session starts with the first push, pull or `serverEvents` subscription.
+
+## SFU server events
+
+Run `realtime.serverEvents` to start or keep a session without media. All
+subscribers share one negotiated `server-events` channel per session. They
+follow session replacements. Closing the scope below stops this listener.
+
+```ts
+yield *
+  realtime.serverEvents.pipe(
+    Stream.runForEach(({ data }) =>
+      typeof data === "string" ? Effect.logDebug(data) : Effect.void
+    ),
+    Effect.forkScoped
+  );
+```
+
+Cloudflare does not specify a payload schema. The stream delivers
+`MessageEvent<unknown>` without decoding its data. A silent channel is normal.
+There is no replay. Slow listeners can miss messages after 256 queued events.
+The stream fails with `SessionError` if the SFU denies access or the session
+exhausts its retries.
 
 ## Push
 
